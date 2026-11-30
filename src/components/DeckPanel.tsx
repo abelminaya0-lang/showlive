@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Disc3,
@@ -69,6 +69,12 @@ interface DeckPanelProps {
   suggestedMixOutSec?: number | null;
 }
 
+interface HotCueSlot {
+  timeSec: number;
+  label: string;
+  color: string;
+}
+
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
   const mins = Math.floor(sec / 60);
@@ -105,6 +111,8 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
 }) => {
   const mediaRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const jogDiscRef = useRef<HTMLDivElement | null>(null);
   const ytIframeRef = useRef<HTMLIFrameElement | null>(null);
   const isPlayingRef = useRef(deck.isPlaying);
   const channelVolumeRef = useRef(channelVolume);
@@ -117,6 +125,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
   const recoveringInFlightRef = useRef(false);
   const [showKeyPicker, setShowKeyPicker] = useState(false);
   const [stripMode, setStripMode] = useState<'tono' | 'pitch'>('tono');
+  const [loopBeats, setLoopBeats] = useState<1 | 2 | 4 | 8>(4);
   const [introLoopActive, setIntroLoopActive] = useState(false);
   const introLoopActiveRef = useRef(introLoopActive);
   introLoopActiveRef.current = introLoopActive;
@@ -126,6 +135,10 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
     bpm: number;
     totalDuration: number;
   } | null>(null);
+  const [wfTick, setWfTick] = useState(0);
+  const [hotCuesByTrack, setHotCuesByTrack] = useState<
+    Record<string, (HotCueSlot | null)[]>
+  >({});
 
   const transposed = getTransposedKey(deck.track?.musicalKey, deck.pitchSemitones);
   const playbackRate = deck.playbackRate ?? 1;
@@ -133,6 +146,56 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
   const pitchPctText =
     Math.abs(pitchPct) < 0.05 ? '0.0%' : `${pitchPct > 0 ? '+' : ''}${pitchPct.toFixed(1)}%`;
   const isTempoSynced = Math.abs(playbackRate - 1) > 0.004;
+
+  const isDeckA = deck.id === 'A';
+  // Left deck (A) places pitch/transport strip on outer LEFT; Right deck (B) on outer RIGHT
+  const isReverse = isDeckA;
+
+  // Subscribe to waveform extraction completion so overview wave draws immediately once decoded
+  useEffect(() => {
+    const unsub = audioEngine.subscribeWaveforms(() => {
+      setWfTick((t) => t + 1);
+    });
+    return unsub;
+  }, []);
+
+  // Build / auto-seed 8 Hot Cue slots for the active track (Intro, Beat 1, Drop, Coro + 4 user slots)
+  const hotCues = useMemo<(HotCueSlot | null)[]>(() => {
+    const t = deck.track;
+    if (!t) return Array.from({ length: 8 }, () => null);
+    const existing = hotCuesByTrack[t.id];
+    if (existing) return existing;
+
+    const slots: (HotCueSlot | null)[] = Array.from({ length: 8 }, () => null);
+    if (typeof t.introStartSec === 'number' && Number.isFinite(t.introStartSec)) {
+      slots[0] = { timeSec: Math.max(0, t.introStartSec), label: 'Intro', color: '#34D399' };
+    }
+    const beat1 = t.mixInCueSec ?? t.barOffsetSec;
+    if (typeof beat1 === 'number' && Number.isFinite(beat1)) {
+      slots[1] = { timeSec: Math.max(0, beat1), label: 'Beat 1', color: '#22D3EE' };
+    }
+    if (typeof t.coroDropInSec === 'number' && Number.isFinite(t.coroDropInSec)) {
+      slots[2] = { timeSec: Math.max(0, t.coroDropInSec), label: 'Drop', color: '#F59E0B' };
+    }
+    const coroSec = suggestedMixOutSec ?? t.coroStartSec ?? t.coroMixOutSec;
+    if (typeof coroSec === 'number' && Number.isFinite(coroSec) && coroSec > 1) {
+      slots[3] = { timeSec: Math.max(0, coroSec), label: 'Coro', color: '#FACC15' };
+    }
+    return slots;
+  }, [deck.track, hotCuesByTrack, suggestedMixOutSec]);
+
+  const hotCuesRef = useRef(hotCues);
+  hotCuesRef.current = hotCues;
+
+  const updateTrackHotCue = (slotIdx: number, nextSlot: HotCueSlot | null) => {
+    if (!deck.track) return;
+    const trackId = deck.track.id;
+    setHotCuesByTrack((prev) => {
+      const base = prev[trackId] ? [...prev[trackId]] : [...hotCuesRef.current];
+      base[slotIdx] = nextSlot;
+      return { ...prev, [trackId]: base };
+    });
+  };
 
   const attemptAudioRecovery = React.useCallback(
     async (failedUrl: string, trackId: string, trackName: string) => {
@@ -155,9 +218,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
         onTrackMediaRecovered?.(trackId, recoveredUrl, false);
       } catch (err: any) {
         onSetPlaying?.(false);
-        onPlaybackError?.(
-          err?.message || `No se pudo reproducir "${trackName}".`
-        );
+        onPlaybackError?.(err?.message || `No se pudo reproducir "${trackName}".`);
       } finally {
         recoveringInFlightRef.current = false;
         setIsRecoveringAudio(false);
@@ -354,11 +415,26 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
     return () => window.clearInterval(id);
   }, [introLoopActive, introLoopWindow, deck.id, deck.source]);
 
-  const handleToggleIntroLoop = async () => {
+  const stopIntroLoopAndSeek = (targetSec: number) => {
+    if (introLoopActiveRef.current) {
+      audioEngine.stopDeckIntroLoop(deck.id);
+      introLoopActiveRef.current = false;
+      setIntroLoopActive(false);
+      setIntroLoopWindow(null);
+      if (mediaRef.current) {
+        mediaRef.current.currentTime = targetSec;
+        if (deck.isPlaying) mediaRef.current.play().catch(() => {});
+      }
+    }
+    onSeek(targetSec);
+  };
+
+  const handleToggleIntroLoop = async (overrideBeats?: 1 | 2 | 4 | 8) => {
     if (deck.source !== 'local' || !resolvedUrl) return;
     audioEngine.resume();
+    const chosenBeats = overrideBeats ?? loopBeats;
 
-    if (introLoopActiveRef.current) {
+    if (introLoopActiveRef.current && overrideBeats === undefined) {
       // Turn OFF Auto Loop: stop loop and continue the full song seamlessly from the beat
       const resumeSec = audioEngine.stopDeckIntroLoop(deck.id);
       introLoopActiveRef.current = false;
@@ -377,16 +453,23 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
       return;
     }
 
-    // Turn ON Auto Loop: jump to intro start automatically & start 4-beat loop immediately
+    // Turn ON / resize Beat Loop
     const el = mediaRef.current;
     if (el) {
       el.pause();
     }
+    const loopAnchor =
+      introLoopActiveRef.current && introLoopWindow
+        ? introLoopWindow.startSec
+        : deck.currentTime > 1
+        ? deck.currentTime
+        : undefined;
     const info = await audioEngine.startDeckIntroLoop(
       deck.id,
       resolvedUrl,
       deck.track?.bpm,
-      4
+      chosenBeats,
+      loopAnchor
     );
     if (!info) return;
 
@@ -398,7 +481,152 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
     else if (!deck.isPlaying) onTogglePlay();
   };
 
-  // Real-time 60fps audio spectrum visualizer (runs rAF loop only while playing)
+  const handleStepLoopBeats = (dir: -1 | 1) => {
+    const order: (1 | 2 | 4 | 8)[] = [1, 2, 4, 8];
+    const idx = order.indexOf(loopBeats);
+    const next = order[Math.max(0, Math.min(order.length - 1, idx + dir))];
+    setLoopBeats(next);
+    if (introLoopActiveRef.current) {
+      handleToggleIntroLoop(next);
+    }
+  };
+
+  // Full-track Overview Waveform + Smooth 60fps Jog Rotation when playing
+  useEffect(() => {
+    const canvas = overviewCanvasRef.current;
+    const ctx2d = canvas?.getContext('2d') || null;
+    const waveform = audioEngine.getWaveformData(resolvedUrl);
+
+    const resizeOverview = () => {
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const targetW = Math.max(200, Math.round(rect.width * dpr));
+      const targetH = Math.max(20, Math.round(rect.height * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+    };
+
+    const drawOverviewAndJog = () => {
+      const el = mediaRef.current;
+      const liveTime =
+        el && deck.source === 'local' && !introLoopActiveRef.current
+          ? el.currentTime
+          : deck.currentTime;
+
+      // Smooth 33 1/3 RPM vinyl rotation on Jog Disc
+      if (jogDiscRef.current) {
+        const deg = (liveTime * 200) % 360;
+        jogDiscRef.current.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+      }
+
+      if (!canvas || !ctx2d) return;
+      resizeOverview();
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx2d.clearRect(0, 0, w, h);
+
+      ctx2d.fillStyle = '#07090E';
+      ctx2d.fillRect(0, 0, w, h);
+
+      // Subtle center baseline
+      ctx2d.fillStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx2d.fillRect(0, Math.floor(h * 0.5), w, 1);
+
+      const dur = deck.duration || waveform?.durationSec || deck.track?.durationSec || 0;
+      const playRatio = dur > 0 ? Math.max(0, Math.min(1, liveTime / dur)) : 0;
+      const playX = Math.round(playRatio * w);
+
+      if (deck.source === 'local' && deck.track && waveform && waveform.overviewPeaks.length > 0) {
+        const bins = waveform.overviewPeaks.length;
+        const barW = Math.max(1.5, w / bins);
+        const midY = h * 0.52;
+        const maxUp = h * 0.44;
+        const maxDn = h * 0.36;
+
+        for (let i = 0; i < bins; i++) {
+          const x = (i / bins) * w;
+          const pk = Math.max(0.08, waveform.overviewPeaks[i]);
+          const bass = waveform.overviewBass[i];
+          const isPlayed = x < playX;
+          const alpha = isPlayed ? 0.38 : 0.95;
+
+          if (bass >= 0.56) {
+            ctx2d.fillStyle = `rgba(245, 158, 11, ${alpha})`;
+          } else if (bass >= 0.42) {
+            ctx2d.fillStyle = isDeckA
+              ? `rgba(34, 211, 238, ${alpha})`
+              : `rgba(251, 146, 60, ${alpha})`;
+          } else {
+            ctx2d.fillStyle = isDeckA
+              ? `rgba(103, 232, 249, ${alpha})`
+              : `rgba(56, 189, 248, ${alpha})`;
+          }
+
+          const upH = Math.max(2, pk * maxUp);
+          const dnH = Math.max(1.5, pk * maxDn);
+          ctx2d.fillRect(x, midY - upH, Math.max(1, barW - 0.5), upH + dnH);
+        }
+      } else if (deck.source === 'local' && deck.track) {
+        // Fallback clean progress silhouette before decode finishes
+        ctx2d.fillStyle = isDeckA ? 'rgba(34, 211, 238, 0.25)' : 'rgba(245, 158, 11, 0.25)';
+        ctx2d.fillRect(0, h * 0.32, playX, h * 0.36);
+      }
+
+      // Draw Cue Markers (Intro, Coro, Hot Cues)
+      if (deck.source === 'local' && dur > 1) {
+        const cuesToDraw = hotCuesRef.current;
+        cuesToDraw.forEach((cue, idx) => {
+          if (!cue) return;
+          const cx = Math.max(2, Math.min(w - 2, (cue.timeSec / dur) * w));
+          ctx2d.fillStyle = cue.color;
+          ctx2d.fillRect(cx - 1, 0, 2, h);
+          ctx2d.fillRect(cx - 3, 0, 6, 4);
+          if (idx === 0 || idx === 3) {
+            ctx2d.fillRect(cx - 3, h - 4, 6, 4);
+          }
+        });
+
+        const coroOut = suggestedMixOutSec ?? deck.track?.coroMixOutSec;
+        if (typeof coroOut === 'number' && Number.isFinite(coroOut)) {
+          const cx = Math.max(2, Math.min(w - 2, (coroOut / dur) * w));
+          ctx2d.fillStyle = '#FACC15';
+          ctx2d.fillRect(cx - 1, 0, 2.5, h);
+        }
+
+        // Playhead cursor line
+        ctx2d.fillStyle = '#FFFFFF';
+        ctx2d.fillRect(Math.max(0, Math.min(w - 2, playX - 1)), 0, 2.5, h);
+      }
+    };
+
+    drawOverviewAndJog();
+    if (!deck.isPlaying) return;
+
+    let rafId = 0;
+    const loop = () => {
+      drawOverviewAndJog();
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    deck.id,
+    deck.isPlaying,
+    deck.currentTime,
+    deck.duration,
+    deck.source,
+    deck.track?.id,
+    resolvedUrl,
+    wfTick,
+    hotCues,
+    suggestedMixOutSec,
+    isDeckA,
+  ]);
+
+  // Real-time 60fps audio spectrum visualizer (used in Mobile / Lyrics / Video fallback views)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -416,11 +644,14 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
       const gap = 3;
       const barWidth = (w - gap * (barCount - 1)) / barCount;
 
-      const accentPrimary = deck.id === 'A' ? '#67E8F9' : '#F472B6';
-      const accentSecondary = deck.id === 'A' ? '#22D3EE' : '#EC287B';
+      const accentPrimary = isDeckA ? '#67E8F9' : '#FBBF24';
+      const accentSecondary = isDeckA ? '#22D3EE' : '#F59E0B';
 
       for (let i = 0; i < barCount; i++) {
-        const binIdx = Math.min(bins.length - 1, Math.floor((i / barCount) * (bins.length * 0.7)));
+        const binIdx = Math.min(
+          bins.length - 1,
+          Math.floor((i / barCount) * (bins.length * 0.7))
+        );
         const raw = bins[binIdx] / 255;
         const val = deck.isPlaying ? Math.max(0.06, raw) : 0.04;
         const barH = val * (h * 0.72);
@@ -437,10 +668,9 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
       }
 
       if (deck.isPlaying && level > 0.05) {
-        ctx2d.strokeStyle =
-          deck.id === 'A'
-            ? `rgba(34, 211, 238, ${0.2 + level * 0.4})`
-            : `rgba(236, 40, 123, ${0.2 + level * 0.4})`;
+        ctx2d.strokeStyle = isDeckA
+          ? `rgba(34, 211, 238, ${0.2 + level * 0.4})`
+          : `rgba(245, 158, 11, ${0.2 + level * 0.4})`;
         ctx2d.lineWidth = 2;
         ctx2d.beginPath();
         ctx2d.arc(w / 2, h * 0.36, 28 + level * 22, 0, Math.PI * 2);
@@ -459,7 +689,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
     };
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [deck.id, deck.isPlaying, deck.source, deck.track]);
+  }, [deck.id, deck.isPlaying, deck.source, deck.track, isDeckA]);
 
   // Active lyric line computation
   const lyrics = deck.track?.lyrics || [];
@@ -473,11 +703,15 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
   const progressPct =
     deck.duration > 0 ? Math.min(100, (deck.currentTime / deck.duration) * 100) : 0;
 
+  const remainingSec =
+    deck.duration > 0 ? Math.max(0, deck.duration - deck.currentTime) : 0;
+
   const isEndingSoon =
     deck.isPlaying && deck.duration > 8 && deck.duration - deck.currentTime <= 15;
 
-  const isReverse = deck.id === 'B';
   const isVocalRemoved = deck.source === 'local' && deck.stemMode === 'instrumental';
+  const isRhythmOnly = deck.source === 'local' && deck.stemMode === 'drums_bass';
+  const isVocalOnly = deck.source === 'local' && deck.stemMode === 'vocals';
 
   const handleToggleVocalRemoval = () => {
     if (deck.source === 'local' && deck.track) {
@@ -490,7 +724,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
   const KeyPickerPopover = showKeyPicker ? (
     <div
       className={`fixed inset-x-3 top-14 z-50 md:inset-auto md:top-0 md:z-40 md:w-64 rounded-xl bg-[#0D1018] border border-white/15 shadow-2xl p-3 space-y-2.5 ${
-        isReverse ? 'md:left-[64px] xl:left-[76px]' : 'md:right-[64px] xl:right-[76px]'
+        isReverse ? 'md:left-[64px] xl:left-[74px]' : 'md:right-[64px] xl:right-[74px]'
       }`}
     >
       <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
@@ -548,9 +782,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
           value={transposed.base.rootIndex}
           onChange={(e) => {
             const idx = Number(e.target.value);
-            onChangeTrackBaseKey?.(
-              formatKeyIntl(idx, transposed.base.isMinor)
-            );
+            onChangeTrackBaseKey?.(formatKeyIntl(idx, transposed.base.isMinor));
           }}
           className="w-full px-2.5 py-2 rounded bg-[#141824] border border-white/10 text-xs text-white focus:outline-none"
         >
@@ -566,9 +798,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
 
       {/* Target singer note buttons */}
       <div>
-        <p className="text-[11px] text-slate-400 mb-1.5">
-          Cantar en nota:
-        </p>
+        <p className="text-[11px] text-slate-400 mb-1.5">Cantar en nota:</p>
         <div className="grid grid-cols-4 gap-1.5">
           {CHROMATIC_NOTES.map((n) => {
             const isSelected = transposed.targetIndex === n.index;
@@ -611,7 +841,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
   ) : null;
 
   const PitchAndTransportStrip = (
-    <div className="hidden md:flex relative w-[52px] lg:w-[58px] xl:w-[68px] shrink-0 flex-col items-center justify-between py-1 xl:py-2 px-1 xl:px-1.5 bg-[#101218] border border-white/15 rounded-lg select-none">
+    <div className="hidden md:flex relative w-[52px] lg:w-[58px] xl:w-[66px] shrink-0 flex-col items-center justify-between py-1 xl:py-1.5 px-1 xl:px-1.5 bg-[#101218] border border-white/15 rounded-lg select-none">
       {/* Musical Note (TONO) or Tempo Pitch (%) readout */}
       <div className="flex flex-col items-center w-full">
         {stripMode === 'tono' ? (
@@ -769,7 +999,9 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
             onClick={() =>
               stripMode === 'tono'
                 ? onChangePitch(Math.max(-12, deck.pitchSemitones - 1))
-                : onChangePlaybackRate?.(Math.max(0.78, Number((playbackRate - 0.005).toFixed(4))))
+                : onChangePlaybackRate?.(
+                    Math.max(0.78, Number((playbackRate - 0.005).toFixed(4)))
+                  )
             }
             className="w-[18px] h-[18px] lg:w-5 lg:h-5 rounded bg-[#0A0B0F] hover:bg-[#1C202C] border border-white/20 text-slate-100 text-[11px] lg:text-xs font-bold flex items-center justify-center cursor-pointer"
             title={stripMode === 'tono' ? 'Bajar 1 semitono' : 'Bajar Pitch -0.5% (más lento)'}
@@ -781,7 +1013,9 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
             onClick={() =>
               stripMode === 'tono'
                 ? onChangePitch(Math.min(12, deck.pitchSemitones + 1))
-                : onChangePlaybackRate?.(Math.min(1.25, Number((playbackRate + 0.005).toFixed(4))))
+                : onChangePlaybackRate?.(
+                    Math.min(1.25, Number((playbackRate + 0.005).toFixed(4)))
+                  )
             }
             className="w-[18px] h-[18px] lg:w-5 lg:h-5 rounded bg-[#0A0B0F] hover:bg-[#1C202C] border border-white/20 text-slate-100 text-[11px] lg:text-xs font-bold flex items-center justify-center cursor-pointer"
             title={stripMode === 'tono' ? 'Subir 1 semitono' : 'Subir Pitch +0.5% (más rápido)'}
@@ -807,12 +1041,12 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
           onClick={onTogglePlay}
           className={`w-8 h-8 lg:w-[34px] lg:h-[34px] xl:w-9 xl:h-9 rounded-full border-2 flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
             deck.isPlaying
-              ? deck.id === 'A'
+              ? isDeckA
                 ? 'border-[#22D3EE] bg-[#22D3EE] text-[#090A0E] shadow-[0_0_18px_rgba(34,211,238,0.8)] animate-pulse'
-                : 'border-[#EC287B] bg-[#EC287B] text-white shadow-[0_0_18px_rgba(236,40,123,0.8)] animate-pulse'
-              : deck.id === 'A'
+                : 'border-[#F59E0B] bg-[#F59E0B] text-[#090A0E] shadow-[0_0_18px_rgba(245,158,11,0.8)] animate-pulse'
+              : isDeckA
               ? 'border-[#22D3EE] bg-[#0A0B0F] hover:bg-[#22D3EE]/15 text-[#22D3EE]'
-              : 'border-[#EC287B] bg-[#0A0B0F] hover:bg-[#EC287B]/15 text-[#EC287B]'
+              : 'border-[#F59E0B] bg-[#0A0B0F] hover:bg-[#F59E0B]/15 text-[#F59E0B]'
           }`}
           title={deck.isPlaying ? 'Pausar Deck' : 'Reproducir Deck'}
         >
@@ -826,127 +1060,140 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
     </div>
   );
 
+  const showSpecialMediaView =
+    deck.source === 'youtube' ||
+    Boolean(deck.track?.isVideo) ||
+    Boolean(deck.track && deck.showLyricsOverlay && lyrics.length > 0);
+
   const DeckMonitorSection = (
     <div className="flex-1 min-w-0 flex flex-col">
-      {/* Main Monitor Frame */}
+      {/* Main Pro VirtualDJ Deck Frame (Cyan border on Deck A, Amber-Orange border on Deck B) */}
       <div
         className={`${
           deck.isExpanded
-            ? 'fixed inset-3 md:inset-4 z-50 bg-[#0A0B0F] border-2 border-[#FACC15] rounded-2xl shadow-2xl p-3 md:p-4 flex flex-col'
-            : `relative flex-1 min-h-[116px] md:min-h-[116px] lg:min-h-[126px] xl:min-h-[210px] bg-[#0B0D12] border ${
+            ? 'fixed inset-3 md:inset-4 z-50 bg-[#0A0C12] border-2 border-[#FACC15] rounded-2xl shadow-2xl p-3 md:p-4 flex flex-col'
+            : `relative flex-1 min-h-[116px] bg-[#0C0E14] border-2 ${
                 isEndingSoon
-                  ? 'border-2 border-red-500 studio-ending-blink'
+                  ? 'border-red-500 studio-ending-blink'
                   : deck.isPlaying
-                  ? deck.id === 'A'
-                    ? 'border-[#22D3EE]/75 studio-deck-pulse-a'
-                    : 'border-[#EC287B]/75 studio-deck-pulse-b'
-                  : deck.id === 'A'
-                  ? 'border-[#22D3EE]/35'
-                  : 'border-[#EC287B]/35'
+                  ? isDeckA
+                    ? 'border-[#22D3EE] studio-deck-pulse-a'
+                    : 'border-[#F59E0B] studio-deck-pulse-b'
+                  : isDeckA
+                  ? 'border-[#22D3EE]/75'
+                  : 'border-[#F59E0B]/75'
               } rounded-lg overflow-hidden flex flex-col`
         }`}
       >
-        {/* Desktop & Tablet Deck Header Strip */}
-        <div className="hidden md:flex flex-wrap xl:flex-nowrap items-center justify-between gap-1 xl:gap-2 px-1.5 lg:px-2 xl:px-3 py-1 xl:py-2 bg-[#101218] border-b border-white/10 z-20">
-          <div className="flex items-center gap-1.5 xl:gap-2 min-w-0">
+        {/* ROW 1: Desktop & Tablet Pro Track Header Bar */}
+        <div className="hidden md:flex items-center justify-between gap-1.5 lg:gap-2 px-1.5 lg:px-2.5 py-1 bg-[#12151E] border-b border-white/10 z-20 shrink-0">
+          {/* Left: Mini Album Vinyl Square + DECK Badge + Title */}
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            <div
+              className={`w-6 h-6 rounded border shrink-0 flex items-center justify-center overflow-hidden ${
+                isDeckA
+                  ? 'bg-gradient-to-br from-[#7F1D1D] via-[#0F172A] to-[#083344] border-[#22D3EE]/60'
+                  : 'bg-gradient-to-br from-[#7F1D1D] via-[#1C1917] to-[#451A03] border-[#F59E0B]/60'
+              }`}
+            >
+              <Disc3
+                className={`w-3.5 h-3.5 ${
+                  isDeckA ? 'text-[#22D3EE]' : 'text-[#F59E0B]'
+                } ${deck.isPlaying ? 'animate-spin' : ''}`}
+                style={{ animationDuration: '2.4s' }}
+              />
+            </div>
+
             <span
-              className={`inline-flex items-center gap-1 px-1.5 xl:px-2 py-0.5 rounded border text-[10px] xl:text-[11px] font-extrabold tracking-wide whitespace-nowrap shrink-0 ${
-                deck.id === 'A'
-                  ? 'bg-[#22D3EE] border-[#22D3EE] text-[#090A0E]'
-                  : 'bg-[#EC287B] border-[#EC287B] text-white'
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9.5px] lg:text-[10px] font-extrabold tracking-wide whitespace-nowrap shrink-0 ${
+                isDeckA ? 'bg-[#22D3EE] text-[#090A0E]' : 'bg-[#F59E0B] text-[#090A0E]'
               }`}
             >
               {(deck.isPlaying || isEndingSoon) && (
                 <span
-                  className={`w-2 h-2 rounded-full ${
+                  className={`w-1.5 h-1.5 rounded-full ${
                     isEndingSoon
                       ? 'bg-red-600 shadow-[0_0_8px_#EF4444] studio-led-blink'
-                      : deck.id === 'A'
-                      ? 'bg-[#090A0E] studio-led-beat'
-                      : 'bg-white shadow-[0_0_6px_#FFF] studio-led-beat'
+                      : 'bg-[#090A0E] studio-led-beat'
                   }`}
                 />
               )}
               <span>DECK {deck.id}</span>
             </span>
-            {deck.track && deck.source === 'local' && (
-              <span className="text-[11px] xl:text-xs font-semibold text-slate-100 truncate">
-                {deck.track.name}
-              </span>
-            )}
-            {deck.source === 'youtube' && deck.youtubeTitle && (
-              <span className="text-[11px] xl:text-xs font-semibold text-[#FACC15] truncate">
-                {deck.youtubeTitle}
-              </span>
-            )}
+
+            <div className="min-w-0 flex-1 leading-tight">
+              <p className="text-[11px] xl:text-xs font-bold text-slate-100 truncate">
+                {deck.source === 'youtube'
+                  ? deck.youtubeTitle || 'YouTube Karaoke'
+                  : deck.track?.name || `Carga una pista en Deck ${deck.id}`}
+              </p>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1 xl:gap-1.5 shrink-0">
-            {/* 1-Tap Vocal Removal (Pista Sin Voz) + Automatic Intro Loop for Local Tracks */}
-            {deck.source === 'local' && (
+          {/* Right: Quick icons + Big Tabular BPM + SYNC + Key + Remaining Time */}
+          <div className="flex items-center gap-1 lg:gap-1.5 shrink-0">
+            {deck.track && deck.source === 'local' && (
               <>
-                {deck.track && resolvedUrl && (
-                  <div className="flex items-center bg-[#0A0B0F] border border-white/15 rounded overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={handleToggleIntroLoop}
-                      className={`inline-flex items-center gap-1 px-1.5 xl:px-2 py-0.5 text-[9.5px] xl:text-[10px] font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
-                        introLoopActive
-                          ? 'bg-[#22D3EE] text-[#090A0E]'
-                          : 'text-[#22D3EE] hover:bg-[#22D3EE]/15'
-                      }`}
-                      title="Loop automático de la primera cola de inicio en el tiempo de la canción"
-                    >
-                      <Repeat className="w-3 h-3" />
-                      <span>{introLoopActive ? 'Loop ON' : 'Auto Loop'}</span>
-                    </button>
-                    {onCaptureIntroToPad && (
-                      <button
-                        type="button"
-                        onClick={() => onCaptureIntroToPad(deck.id)}
-                        className="px-1.5 py-0.5 text-[9.5px] xl:text-[10px] font-extrabold border-l border-white/10 text-[#FACC15] hover:bg-[#FACC15]/15 cursor-pointer whitespace-nowrap"
-                        title="Tomar automáticamente la primera cola de inicio y mandarla al Sampler como base"
-                      >
-                        → Pad
-                      </button>
-                    )}
-                  </div>
+                {/* Large BPM Readout */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isTempoSynced) onChangePlaybackRate?.(1);
+                  }}
+                  className={`px-1.5 py-0.5 rounded bg-[#080A0F] border text-[11px] xl:text-xs font-mono-tabular font-extrabold whitespace-nowrap transition-colors ${
+                    isTempoSynced
+                      ? 'border-[#34D399]/70 text-[#34D399] hover:text-white cursor-pointer'
+                      : isDeckA
+                      ? 'border-[#22D3EE]/40 text-[#22D3EE] cursor-default'
+                      : 'border-[#F59E0B]/40 text-[#F59E0B] cursor-default'
+                  }`}
+                  title={
+                    isTempoSynced
+                      ? 'Pitch ajustado — Clic para volver instantáneamente al BPM original (0%)'
+                      : 'BPM calibrado de la pista'
+                  }
+                >
+                  {deck.track.bpm
+                    ? deck.syncedBpm && isTempoSynced
+                      ? `${Math.round(deck.track.bpm)}→${Math.round(deck.syncedBpm)} BPM`
+                      : `${Math.round(deck.track.bpm * playbackRate)} BPM`
+                    : 'AUDIO'}
+                </button>
+
+                {deck.track.bpm && onSyncBpm && (
+                  <button
+                    type="button"
+                    onClick={onSyncBpm}
+                    className={`px-1.5 py-0.5 rounded text-[9.5px] font-extrabold border transition-colors cursor-pointer whitespace-nowrap ${
+                      isTempoSynced
+                        ? 'bg-[#34D399] border-[#34D399] text-[#090A0E] shadow-[0_0_8px_rgba(52,211,153,0.45)]'
+                        : 'bg-[#080A0F] hover:bg-[#34D399]/20 border-[#34D399]/45 text-[#34D399]'
+                    }`}
+                    title={
+                      isTempoSynced
+                        ? 'Clic para volver suavemente al BPM natural de esta canción'
+                        : 'SYNC: Igualar Pitch/BPM con el otro Deck'
+                    }
+                  >
+                    {isTempoSynced ? `SYNC ${pitchPctText}` : 'SYNC'}
+                  </button>
                 )}
 
                 <button
                   type="button"
-                  onClick={handleToggleVocalRemoval}
-                  className={`inline-flex items-center gap-1 px-1.5 xl:px-2.5 py-0.5 rounded text-[10px] xl:text-[11px] font-extrabold border transition-all cursor-pointer whitespace-nowrap ${
-                    isVocalRemoved
-                      ? 'bg-[#FACC15] border-[#FACC15] text-[#090A0E] shadow-[0_0_12px_rgba(250,204,21,0.55)]'
-                      : 'bg-[#0A0B0F] hover:bg-[#191D29] text-[#FACC15] border-[#FACC15]/50'
-                  }`}
-                  title={
-                    isVocalRemoved
-                      ? 'Pista Sin Voz activa (clic para restaurar voz original)'
-                      : 'Quitar voz en tiempo real para cantar sobre la pista'
-                  }
+                  onClick={() => setShowKeyPicker((v) => !v)}
+                  className="hidden lg:inline-flex px-1.5 py-0.5 rounded bg-[#080A0F] border border-white/15 hover:border-[#22D3EE]/60 text-[10px] font-mono-tabular font-bold text-slate-200 cursor-pointer whitespace-nowrap"
+                  title="Cambiar tono original o nota musical del cantante"
                 >
-                  <MicOff className="w-3 h-3" />
-                  <span>{isVocalRemoved ? 'Pista Sin Voz' : 'Quitar Voz'}</span>
+                  {transposed.intl}
                 </button>
               </>
             )}
 
-            {/* Other stem mode badge if vocals/drums_bass active */}
-            {deck.source === 'local' &&
-              deck.track &&
-              deck.stemMode !== 'full' &&
-              deck.stemMode !== 'instrumental' && (
-                <button
-                  type="button"
-                  onClick={() => onChangeStemMode('full')}
-                  className="px-1.5 xl:px-2 py-0.5 rounded bg-[#FACC15]/15 border border-[#FACC15]/60 text-[9.5px] xl:text-[10px] font-bold text-[#FACC15] hover:bg-[#FACC15]/30 cursor-pointer whitespace-nowrap"
-                  title="Clic para restaurar pista completa"
-                >
-                  {deck.stemMode === 'vocals' ? 'Solo Voz' : 'Ritmo & Bajo'}
-                </button>
-              )}
+            {/* Time remaining & elapsed */}
+            <span className="text-[10.5px] xl:text-xs font-mono-tabular font-bold text-slate-200 bg-[#080A0F] border border-white/10 rounded px-1.5 py-0.5 whitespace-nowrap">
+              {deck.duration > 0 ? `-${formatTime(remainingSec)}` : '0:00'}
+            </span>
 
             {/* Toggle Local / YouTube */}
             <button
@@ -954,17 +1201,27 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
               onClick={() =>
                 onChangeSource(deck.source === 'local' ? 'youtube' : 'local')
               }
-              className={`px-1.5 xl:px-2.5 py-0.5 rounded text-[10px] xl:text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
                 deck.source === 'local'
-                  ? 'bg-[#0A0B0F] hover:bg-[#191D29] text-[#22D3EE] border-[#22D3EE]/60'
+                  ? 'bg-[#0A0B0F] hover:bg-[#191D29] text-[#22D3EE] border-[#22D3EE]/50'
                   : 'bg-[#EC287B] hover:bg-[#F43F8E] text-white border-[#EC287B]'
               }`}
               title="Cambiar entre Audio Local y YouTube Karaoke"
             >
-              {deck.source === 'local' ? 'Local' : 'YouTube'}
+              {deck.source === 'local' ? 'Local' : 'YT'}
             </button>
 
-            {/* Expand / Projector toggle */}
+            {onUnloadTrack && deck.track && (
+              <button
+                type="button"
+                onClick={onUnloadTrack}
+                className="p-1 rounded bg-[#0A0B0F] hover:bg-red-950/60 border border-white/10 hover:border-red-500/50 text-slate-400 hover:text-red-400 cursor-pointer"
+                title={`Descargar pista del Deck ${deck.id}`}
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onToggleExpand}
@@ -972,32 +1229,49 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
               title={deck.isExpanded ? 'Minimizar pantalla' : 'Proyectar en grande'}
             >
               {deck.isExpanded ? (
-                <Minimize2 className="w-3.5 h-3.5 text-[#FACC15]" />
+                <Minimize2 className="w-3 h-3 text-[#FACC15]" />
               ) : (
-                <Maximize2 className="w-3.5 h-3.5 text-[#FACC15]" />
+                <Maximize2 className="w-3 h-3 text-[#FACC15]" />
               )}
             </button>
           </div>
         </div>
 
-        {/* Viewport Body */}
-        <div className="relative flex-1 flex items-center justify-center overflow-hidden studio-wave-grid">
+        {/* ROW 2: Desktop & Tablet Full-Track Overview Waveform Scrub Bar */}
+        {deck.source === 'local' && (
+          <div className="hidden md:block relative h-6 lg:h-7 xl:h-8 w-full bg-[#07090E] border-b border-white/10 shrink-0">
+            <canvas
+              ref={overviewCanvasRef}
+              onClick={(e) => {
+                if (deck.source !== 'local' || !deck.duration) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                stopIntroLoopAndSeek(ratio * deck.duration);
+              }}
+              className="w-full h-full block cursor-pointer"
+              title="Vista general completa de la canción — Clic para saltar al instante"
+            />
+            {/* Compact timestamps overlaid neatly in corners */}
+            <span className="pointer-events-none absolute left-1.5 bottom-0.5 text-[9px] font-mono-tabular font-semibold text-white/80 drop-shadow">
+              {formatTime(deck.currentTime)}
+            </span>
+            <span className="pointer-events-none absolute right-1.5 bottom-0.5 text-[9px] font-mono-tabular font-semibold text-slate-300/80 drop-shadow">
+              {formatTime(deck.duration)}
+            </span>
+          </div>
+        )}
+
+        {/* ROW 3: Viewport Body (Pro DJ Vinyl Jog + Stems + 8 Hot Cue Pads, OR Video / YouTube / Lyrics) */}
+        <div className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden studio-wave-grid">
           {/* Ending-Soon Red/Amber Blinking Light Warning Banner */}
           {isEndingSoon && (
-            <div
-              className={`absolute inset-x-1.5 z-30 flex items-center justify-center pointer-events-none ${
-                deck.source === 'local' && deck.track
-                  ? 'top-9 md:top-10 xl:top-11'
-                  : 'top-2'
-              }`}
-            >
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 md:py-1 rounded-full bg-red-600/95 text-white shadow-[0_0_22px_rgba(239,68,68,0.85)] border border-yellow-300/70 animate-pulse">
+            <div className="absolute top-1.5 inset-x-1.5 z-30 flex items-center justify-center pointer-events-none">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-red-600/95 text-white shadow-[0_0_20px_rgba(239,68,68,0.85)] border border-yellow-300/70 animate-pulse">
                 <span className="w-2 h-2 rounded-full bg-yellow-300 studio-led-blink shrink-0" />
                 <AlertTriangle className="w-3 h-3 shrink-0" />
                 <span className="text-[9px] lg:text-[10px] font-extrabold tracking-wider uppercase text-center leading-tight">
                   PISTA POR TERMINAR
                 </span>
-                <span className="w-2 h-2 rounded-full bg-yellow-300 studio-led-blink shrink-0 hidden sm:inline-block" />
               </div>
             </div>
           )}
@@ -1119,9 +1393,9 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                 </a>
               </div>
             ) : (
-              <div className="flex flex-col items-center justify-center text-center p-2 lg:p-3 xl:p-4 gap-2 xl:gap-3">
-                <div className="w-9 h-9 md:w-10 md:h-10 xl:w-12 xl:h-12 rounded-full bg-red-600/15 border border-red-500/30 flex items-center justify-center">
-                  <Youtube className="w-4 h-4 md:w-5 md:h-5 xl:w-6 xl:h-6 text-red-400" />
+              <div className="flex flex-col items-center justify-center text-center p-2 lg:p-3 gap-2">
+                <div className="w-9 h-9 md:w-10 md:h-10 rounded-full bg-red-600/15 border border-red-500/30 flex items-center justify-center">
+                  <Youtube className="w-4 h-4 md:w-5 md:h-5 text-red-400" />
                 </div>
                 <div className="hidden lg:block">
                   <p className="text-xs font-semibold text-slate-200">
@@ -1141,27 +1415,41 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
               </div>
             )
           ) : !deck.track ? (
-            /* IDLE WATERMARK STATE */
-            <div className="flex flex-col items-center justify-center select-none pointer-events-none">
+            /* IDLE WATERMARK STATE (still shows empty turntable silhouette + ShowLive mark on md+) */
+            <div className="w-full h-full flex items-center justify-center gap-4 px-4 select-none pointer-events-none">
               <div
-                className={`w-9 h-9 md:w-11 md:h-11 xl:w-14 xl:h-14 rounded-full bg-[#101218] border-2 ${
-                  deck.id === 'A'
-                    ? 'border-[#22D3EE]/60 shadow-[0_0_16px_rgba(34,211,238,0.2)]'
-                    : 'border-[#EC287B]/60 shadow-[0_0_16px_rgba(236,40,123,0.2)]'
-                } flex items-center justify-center mb-1.5 md:mb-2 xl:mb-3`}
+                className={`hidden md:flex w-[74px] h-[74px] lg:w-[88px] lg:h-[88px] xl:w-[112px] xl:h-[112px] rounded-full border-2 ${
+                  isDeckA
+                    ? 'border-[#22D3EE]/35 bg-[#0E131D]'
+                    : 'border-[#F59E0B]/35 bg-[#121116]'
+                } items-center justify-center shadow-inner shrink-0`}
               >
-                <Mic
-                  className={`w-4 h-4 md:w-5 md:h-5 xl:w-6 xl:h-6 ${
-                    deck.id === 'A' ? 'text-[#22D3EE]' : 'text-[#EC287B]'
-                  }`}
-                />
+                <div className="w-8 h-8 rounded-full border border-white/15 bg-[#080A0F] flex items-center justify-center">
+                  <Disc3
+                    className={`w-4 h-4 ${isDeckA ? 'text-[#22D3EE]/50' : 'text-[#F59E0B]/50'}`}
+                  />
+                </div>
               </div>
-              <span className="font-display text-[9px] md:text-[10px] xl:text-xs tracking-[0.3em] xl:tracking-[0.35em] font-bold text-[#FACC15]/75 uppercase">
-                ShowLive
-              </span>
+              <div className="flex flex-col items-center justify-center">
+                <div
+                  className={`md:hidden w-9 h-9 rounded-full bg-[#101218] border-2 ${
+                    isDeckA
+                      ? 'border-[#22D3EE]/60 shadow-[0_0_16px_rgba(34,211,238,0.2)]'
+                      : 'border-[#F59E0B]/60 shadow-[0_0_16px_rgba(245,158,11,0.2)]'
+                  } flex items-center justify-center mb-1.5`}
+                >
+                  <Mic className={`w-4 h-4 ${isDeckA ? 'text-[#22D3EE]' : 'text-[#F59E0B]'}`} />
+                </div>
+                <span className="font-display text-[10px] xl:text-xs tracking-[0.3em] font-bold text-[#FACC15]/75 uppercase">
+                  ShowLive
+                </span>
+                <span className="hidden md:block text-[10px] text-slate-500 mt-0.5">
+                  Carga una pista desde la biblioteca
+                </span>
+              </div>
             </div>
-          ) : (
-            /* LOCAL TRACK LOADED STATE (Canvas Visualizer + Karaoke Lyrics) */
+          ) : showSpecialMediaView ? (
+            /* VIDEO OR KARAOKE LYRICS OVERLAY MODE */
             <div className="relative w-full h-full flex flex-col justify-between">
               {!deck.track.isVideo && (
                 <canvas
@@ -1171,152 +1459,17 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                   className="absolute inset-0 w-full h-full opacity-90 pointer-events-none"
                 />
               )}
-
-              {/* Top Info Overlay */}
-              <div className="relative z-10 hidden md:flex items-center justify-between gap-2 px-2 xl:px-3 py-1.5 xl:py-2 pointer-events-auto">
-                <div className="flex items-center gap-1.5 xl:gap-2 text-[10px] xl:text-[11px] font-mono-tabular text-slate-300 bg-black/50 px-2 py-1 rounded whitespace-nowrap min-w-0">
-                  <Disc3
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      deck.id === 'A' ? 'text-cyan-400' : 'text-[#F4256A]'
-                    } ${deck.isPlaying ? 'animate-spin' : ''}`}
-                    style={{ animationDuration: '3s' }}
-                  />
+              {!deck.track.isVideo && (
+                <div className="relative z-10 flex items-center justify-end px-2 py-1">
                   <button
                     type="button"
-                    onClick={() => {
-                      if (isTempoSynced) onChangePlaybackRate?.(1);
-                    }}
-                    className={`whitespace-nowrap ${
-                      isTempoSynced ? 'text-[#34D399] hover:text-white cursor-pointer' : 'cursor-default'
-                    }`}
-                    title={
-                      isTempoSynced
-                        ? 'Pitch ajustado — Clic para volver instantáneamente al BPM original (0%)'
-                        : 'BPM calibrado de la pista'
-                    }
+                    onClick={onToggleLyricsOverlay}
+                    className="px-2 py-0.5 rounded bg-black/75 border border-white/20 text-[10px] font-bold text-slate-200 hover:text-white cursor-pointer"
                   >
-                    {deck.track.bpm
-                      ? deck.syncedBpm && isTempoSynced
-                        ? `${Math.round(deck.track.bpm)}→${Math.round(deck.syncedBpm)} BPM`
-                        : `${Math.round(deck.track.bpm * playbackRate)} BPM`
-                      : 'AUDIO'}
-                  </button>
-                  {deck.track.bpm && deck.track.bpm > 40 && (() => {
-                    const beatSec = 60 / deck.track.bpm;
-                    const barOff =
-                      deck.track.barOffsetSec ??
-                      deck.track.beatOffsetSec ??
-                      deck.track.introStartSec ??
-                      0;
-                    const beatIdx = deck.isPlaying
-                      ? ((Math.floor((deck.currentTime - barOff + 0.03) / beatSec) % 4) + 4) % 4
-                      : -1;
-                    return (
-                      <span
-                        className="inline-flex items-center gap-[3px] px-1"
-                        title="Compás musical 1-2-3-4 (el punto dorado marca el Tiempo 1)"
-                      >
-                        {[0, 1, 2, 3].map((idx) => (
-                          <span
-                            key={idx}
-                            className={`rounded-full transition-transform duration-75 ${
-                              idx === 0 ? 'w-1.5 h-1.5' : 'w-1 h-1'
-                            } ${
-                              beatIdx === idx
-                                ? idx === 0
-                                  ? 'bg-[#FACC15] shadow-[0_0_6px_#FACC15] scale-125'
-                                  : deck.id === 'A'
-                                  ? 'bg-[#22D3EE] scale-110'
-                                  : 'bg-[#EC287B] scale-110'
-                                : 'bg-white/20'
-                            }`}
-                          />
-                        ))}
-                      </span>
-                    );
-                  })()}
-                  {deck.track.bpm && onSyncBpm && (
-                    <button
-                      type="button"
-                      onClick={onSyncBpm}
-                      className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold border transition-colors cursor-pointer whitespace-nowrap ${
-                        isTempoSynced
-                          ? 'bg-[#34D399] border-[#34D399] text-[#090A0E] shadow-[0_0_8px_rgba(52,211,153,0.45)]'
-                          : 'bg-white/10 hover:bg-[#34D399]/25 border-[#34D399]/45 text-[#34D399]'
-                      }`}
-                      title={
-                        isTempoSynced
-                          ? 'Clic para volver suavemente al BPM natural de esta canción'
-                          : 'SYNC: Igualar Pitch/BPM con el otro Deck'
-                      }
-                    >
-                      {isTempoSynced ? `SYNC ${pitchPctText}` : 'SYNC'}
-                    </button>
-                  )}
-                  {(suggestedMixOutSec ?? deck.track.coroMixOutSec) != null && deck.duration > 6 && (
-                    <>
-                      <span className="text-slate-600">·</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onSeek(
-                            Math.max(
-                              0,
-                              (deck.track?.coroStartSec ??
-                                suggestedMixOutSec ??
-                                deck.track?.coroMixOutSec ??
-                                0)
-                            )
-                          )
-                        }
-                        className="text-[#FACC15] hover:text-white cursor-pointer whitespace-nowrap"
-                        title={`Punto de mezcla sugerido en Coro (${formatTime(
-                          suggestedMixOutSec ?? deck.track.coroMixOutSec ?? 0
-                        )}) — Clic para ir al coro`}
-                      >
-                        Coro {formatTime(suggestedMixOutSec ?? deck.track.coroMixOutSec ?? 0)}
-                      </button>
-                    </>
-                  )}
-                  <span className="text-slate-600">·</span>
-                  <button
-                    type="button"
-                    onClick={() => setShowKeyPicker((v) => !v)}
-                    className="text-cyan-300 hover:text-white cursor-pointer whitespace-nowrap"
-                    title="Cambiar tono original o nota musical del cantante"
-                  >
-                    Tono: {transposed.latin} ({transposed.intl})
+                    Vista Pads
                   </button>
                 </div>
-
-                <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
-                  {deck.track.hasAiLyrics ? (
-                    <button
-                      type="button"
-                      onClick={onToggleLyricsOverlay}
-                      className={`flex items-center gap-1 px-2 py-1 rounded text-[10px] font-semibold border cursor-pointer ${
-                        deck.showLyricsOverlay
-                          ? 'bg-[#F4256A]/25 border-[#F4256A] text-white'
-                          : 'bg-black/50 border-white/15 text-slate-300'
-                      }`}
-                    >
-                      <Music className="w-3 h-3" />
-                      <span>Letra {deck.showLyricsOverlay ? 'ON' : 'OFF'}</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={onRequestAiLyrics}
-                      className="flex items-center gap-1 px-2 py-1 rounded bg-purple-600/30 hover:bg-purple-600/50 border border-purple-400/40 text-[10px] font-semibold text-purple-100 cursor-pointer"
-                    >
-                      <Sparkles className="w-3 h-3" />
-                      <span>Generar Letra IA</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Karaoke Lyrics Overlay */}
+              )}
               {deck.showLyricsOverlay && lyrics.length > 0 && (
                 <div className="relative z-10 px-3 xl:px-4 py-2.5 xl:py-3 text-center bg-gradient-to-t from-black/90 via-black/60 to-transparent mt-auto">
                   {activeLyricIdx > 0 && (
@@ -1341,91 +1494,289 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                 </div>
               )}
             </div>
+          ) : (
+            /* PRO VIRTUALDJ AUDIO INTERIOR: Desktop/Tablet Spinning Vinyl Jog + Stems/Loops + 8 Hot Cue Pads; Mobile Spectrum */
+            <>
+              {/* Desktop & Tablet Pro Bay (md+) */}
+              <div className="hidden md:flex w-full h-full items-center gap-2 lg:gap-2.5 xl:gap-3 px-2 lg:px-2.5 py-1.5 min-h-0">
+                {/* Left: Spinning Vinyl Turntable Jog Wheel */}
+                <button
+                  type="button"
+                  onClick={onTogglePlay}
+                  className={`relative shrink-0 w-[72px] h-[72px] lg:w-[88px] lg:h-[88px] xl:w-[114px] xl:h-[114px] rounded-full p-[3px] flex items-center justify-center cursor-pointer transition-shadow ${
+                    deck.isPlaying
+                      ? isDeckA
+                        ? 'bg-gradient-to-br from-[#38BDF8] via-[#1E293B] to-[#0891B2] shadow-[0_0_16px_rgba(34,211,238,0.45)]'
+                        : 'bg-gradient-to-br from-[#FBBF24] via-[#27272A] to-[#D97706] shadow-[0_0_16px_rgba(245,158,11,0.45)]'
+                      : 'bg-gradient-to-br from-slate-500/70 via-[#1E2330] to-slate-700/60 shadow-inner'
+                  }`}
+                  title={
+                    deck.isPlaying
+                      ? `Plato Deck ${deck.id} girando — Clic para pausar`
+                      : `Plato Deck ${deck.id} — Clic para reproducir`
+                  }
+                >
+                  {/* Dark metallic platter */}
+                  <div className="relative w-full h-full rounded-full bg-[#090B10] border border-white/15 flex items-center justify-center overflow-hidden">
+                    {/* Vinyl grooves */}
+                    <div className="absolute inset-1 rounded-full border border-white/10 pointer-events-none" />
+                    <div className="absolute inset-2.5 rounded-full border border-white/5 pointer-events-none" />
+
+                    {/* Rotating Crimson & Gold Center Vinyl Label */}
+                    <div
+                      ref={jogDiscRef}
+                      className="relative w-[68%] h-[68%] rounded-full bg-[radial-gradient(circle_at_35%_30%,#EF4444_0%,#991B1B_45%,#18181B_88%)] border border-white/25 flex items-center justify-center shadow-lg"
+                    >
+                      {/* Vinyl Cue Needle Marker */}
+                      <div className="absolute top-0.5 left-1/2 -translate-x-1/2 w-[2.5px] h-2.5 rounded-full bg-white shadow-[0_0_5px_#FFF]" />
+                      {/* Inner dark label ring */}
+                      <div className="w-[38%] h-[38%] rounded-full bg-[#090B10] border border-white/30 flex items-center justify-center">
+                        <div className="w-1.5 h-1.5 rounded-full bg-slate-200" />
+                      </div>
+                    </div>
+                  </div>
+                </button>
+
+                {/* Right: Stems & Beat-Loop Strip + 2x4 Hot Cue Matrix */}
+                <div className="flex-1 min-w-0 h-full flex flex-col justify-between gap-1 lg:gap-1.5 min-h-0">
+                  {/* Top Control Toolbar: Stems + Beat Loop + Letra IA */}
+                  <div className="flex items-center justify-between gap-1 shrink-0 overflow-x-auto no-scrollbar">
+                    {/* Stems Trio */}
+                    <div className="flex items-center gap-0.5 lg:gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleToggleVocalRemoval}
+                        className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] lg:text-[9.5px] font-extrabold border transition-all cursor-pointer whitespace-nowrap ${
+                          isVocalRemoved
+                            ? 'bg-[#FACC15] border-[#FACC15] text-[#090A0E] shadow-[0_0_8px_rgba(250,204,21,0.45)]'
+                            : 'bg-[#10131C] hover:bg-[#191E2B] text-slate-200 border-white/15'
+                        }`}
+                        title={
+                          isVocalRemoved
+                            ? 'Pista Sin Voz activa (clic para restaurar voz original)'
+                            : 'Quitar voz en tiempo real para cantar sobre la pista'
+                        }
+                      >
+                        <MicOff className="w-2.5 h-2.5" />
+                        <span>{isVocalRemoved ? 'Sin Voz ON' : 'Quitar Voz'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeStemMode(isRhythmOnly ? 'full' : 'drums_bass')
+                        }
+                        className={`px-1.5 py-0.5 rounded text-[9px] lg:text-[9.5px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                          isRhythmOnly
+                            ? 'bg-[#22D3EE] border-[#22D3EE] text-[#090A0E]'
+                            : 'bg-[#10131C] hover:bg-[#191E2B] text-slate-300 border-white/15'
+                        }`}
+                        title="Aislar Ritmo & Bajo (Stems)"
+                      >
+                        Ritmo
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeStemMode(isVocalOnly ? 'full' : 'vocals')
+                        }
+                        className={`hidden xl:inline-flex px-1.5 py-0.5 rounded text-[9.5px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                          isVocalOnly
+                            ? 'bg-[#EC287B] border-[#EC287B] text-white'
+                            : 'bg-[#10131C] hover:bg-[#191E2B] text-slate-300 border-white/15'
+                        }`}
+                        title="Aislar Solo Voz (Acapella)"
+                      >
+                        Voz
+                      </button>
+                    </div>
+
+                    {/* Beat Loop Controls (1/2 | Loop 4B | 2x | -> Pad) */}
+                    <div className="flex items-center bg-[#080A0F] border border-white/15 rounded overflow-hidden shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleStepLoopBeats(-1)}
+                        disabled={loopBeats === 1}
+                        className="px-1 py-0.5 text-[9px] font-bold text-slate-300 hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+                        title="Reducir duración del Loop (1/2)"
+                      >
+                        ½
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleIntroLoop()}
+                        className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] lg:text-[9.5px] font-extrabold border-x border-white/10 transition-colors cursor-pointer whitespace-nowrap ${
+                          introLoopActive
+                            ? isDeckA
+                              ? 'bg-[#22D3EE] text-[#090A0E]'
+                              : 'bg-[#F59E0B] text-[#090A0E]'
+                            : 'text-[#22D3EE] hover:bg-[#22D3EE]/15'
+                        }`}
+                        title={`Loop automático de ${loopBeats} tiempos`}
+                      >
+                        <Repeat className="w-2.5 h-2.5" />
+                        <span>{introLoopActive ? `${loopBeats}B ON` : `${loopBeats}B`}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleStepLoopBeats(1)}
+                        disabled={loopBeats === 8}
+                        className="px-1 py-0.5 text-[9px] font-bold text-slate-300 hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+                        title="Duplicar duración del Loop (2x)"
+                      >
+                        2x
+                      </button>
+                      {onCaptureIntroToPad && resolvedUrl && (
+                        <button
+                          type="button"
+                          onClick={() => onCaptureIntroToPad(deck.id)}
+                          className="hidden lg:inline-flex px-1.5 py-0.5 text-[9px] font-extrabold border-l border-white/10 text-[#FACC15] hover:bg-[#FACC15]/15 cursor-pointer whitespace-nowrap"
+                          title="Enviar primera cola base al Sampler"
+                        >
+                          →Pad
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Lyrics button */}
+                    {deck.track.hasAiLyrics ? (
+                      <button
+                        type="button"
+                        onClick={onToggleLyricsOverlay}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#10131C] hover:bg-[#191E2B] border border-white/15 text-[9px] font-semibold text-slate-200 cursor-pointer shrink-0 whitespace-nowrap"
+                      >
+                        <Music className="w-2.5 h-2.5 text-[#EC287B]" />
+                        <span>Letra</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={onRequestAiLyrics}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-purple-600/25 hover:bg-purple-600/45 border border-purple-400/40 text-[9px] font-semibold text-purple-100 cursor-pointer shrink-0 whitespace-nowrap"
+                        title="Generar letra sincronizada con IA"
+                      >
+                        <Sparkles className="w-2.5 h-2.5" />
+                        <span className="hidden lg:inline">Letra IA</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* 2x4 (8-Pad) Hot Cue Matrix */}
+                  <div className="grid grid-cols-4 grid-rows-2 gap-1 lg:gap-1.5 flex-1 min-h-0">
+                    {hotCues.map((cue, idx) => {
+                      const isSet = cue !== null;
+                      const padNumber = idx + 1;
+                      return (
+                        <div
+                          key={padNumber}
+                          className="relative group min-h-0 min-w-0 flex"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isSet) {
+                                stopIntroLoopAndSeek(cue.timeSec);
+                              } else {
+                                updateTrackHotCue(idx, {
+                                  timeSec: deck.currentTime,
+                                  label: `Cue ${padNumber}`,
+                                  color: isDeckA ? '#22D3EE' : '#F59E0B',
+                                });
+                              }
+                            }}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              if (isSet) updateTrackHotCue(idx, null);
+                            }}
+                            className={`w-full h-full min-h-[22px] rounded px-1.5 py-0.5 border flex items-center justify-between gap-1 transition-all cursor-pointer select-none overflow-hidden ${
+                              isDeckA
+                                ? isSet
+                                  ? 'bg-[#125568] hover:bg-[#166A82] border-[#22D3EE] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_0_8px_rgba(34,211,238,0.28)]'
+                                  : 'bg-[#0E313D]/80 hover:bg-[#134252] border-[#22D3EE]/45 text-[#A5F3FC]/85'
+                                : isSet
+                                ? 'bg-[#1B1F2A] hover:bg-[#242938] border-[#F59E0B] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_0_8px_rgba(245,158,11,0.22)]'
+                                : 'bg-[#13161E] hover:bg-[#1A1E29] border-white/15 text-slate-400'
+                            }`}
+                            title={
+                              isSet
+                                ? `${cue.label} (${formatTime(cue.timeSec)}) — Clic para saltar · Clic derecho para borrar`
+                                : `Pad ${padNumber} vacío — Clic para guardar posición actual (${formatTime(deck.currentTime)})`
+                            }
+                          >
+                            <span className="inline-flex items-center gap-1 min-w-0">
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{
+                                  backgroundColor: isSet
+                                    ? cue.color
+                                    : isDeckA
+                                    ? 'rgba(34,211,238,0.35)'
+                                    : 'rgba(148,163,184,0.3)',
+                                }}
+                              />
+                              <span className="text-[9px] lg:text-[9.5px] font-bold truncate">
+                                {isSet ? cue.label : `Cue ${padNumber}`}
+                              </span>
+                            </span>
+                            {isSet && (
+                              <span className="text-[8.5px] font-mono-tabular opacity-85 shrink-0">
+                                {formatTime(cue.timeSec)}
+                              </span>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Mobile View Spectrum Fallback (< md) */}
+              <div className="flex md:hidden relative w-full h-full flex-col justify-between">
+                <canvas
+                  ref={canvasRef}
+                  width={560}
+                  height={220}
+                  className="absolute inset-0 w-full h-full opacity-90 pointer-events-none"
+                />
+              </div>
+            </>
           )}
         </div>
       </div>
 
-      {/* Progress Scrub Bar & Timestamps */}
-      <div className="mt-1.5 flex flex-col md:flex-row md:items-center gap-1 md:gap-2 xl:gap-2.5 px-1">
-        <div className="flex items-center justify-between md:contents">
-          <span className="text-[11px] font-mono-tabular text-slate-300 md:text-slate-400 md:w-9 text-left shrink-0">
+      {/* Mobile Progress Scrub Bar & Timestamps (< md only; Desktop/Tablet uses Top Overview Waveform) */}
+      <div className="mt-1.5 flex md:hidden flex-col gap-1 px-1">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-mono-tabular text-slate-300 shrink-0">
             {formatTime(deck.currentTime)}
           </span>
-          <span className="text-[11px] font-mono-tabular text-slate-300 md:hidden shrink-0">
+          <span className="text-[11px] font-mono-tabular text-slate-300 shrink-0">
             {formatTime(deck.duration)}
           </span>
         </div>
 
         <div
-          className="relative flex-1 h-3 md:h-2 bg-[#101218] border border-white/10 rounded-full cursor-pointer group overflow-hidden"
+          className="relative flex-1 h-3 bg-[#101218] border border-white/10 rounded-full cursor-pointer group overflow-hidden"
           onClick={(e) => {
             if (deck.source !== 'local' || !deck.duration) return;
             const rect = e.currentTarget.getBoundingClientRect();
             const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-            const target = ratio * deck.duration;
-            if (introLoopActiveRef.current) {
-              audioEngine.stopDeckIntroLoop(deck.id);
-              introLoopActiveRef.current = false;
-              setIntroLoopActive(false);
-              setIntroLoopWindow(null);
-              if (mediaRef.current) {
-                mediaRef.current.currentTime = target;
-                if (deck.isPlaying) mediaRef.current.play().catch(() => {});
-              }
-            }
-            onSeek(target);
+            stopIntroLoopAndSeek(ratio * deck.duration);
           }}
         >
           <div
             className={`h-full rounded-full transition-all duration-75 ${
               isEndingSoon
                 ? 'bg-gradient-to-r from-[#EC287B] to-[#FACC15]'
-                : deck.id === 'A'
+                : isDeckA
                 ? 'bg-gradient-to-r from-[#22D3EE] to-[#FACC15]'
-                : 'bg-gradient-to-r from-[#EC287B] to-[#FACC15]'
+                : 'bg-gradient-to-r from-[#F59E0B] to-[#FACC15]'
             }`}
             style={{ width: `${progressPct}%` }}
           />
-          {/* Suggested DJ Beat Intro Cue Marker */}
-          {deck.source === 'local' &&
-            deck.track?.introStartSec != null &&
-            deck.track.introStartSec > 0.25 &&
-            deck.duration > 2 && (
-              <div
-                className="absolute top-0 bottom-0 w-[2px] bg-[#34D399] pointer-events-none z-10"
-                style={{
-                  left: `${Math.min(98, (deck.track.introStartSec / deck.duration) * 100)}%`,
-                }}
-                title={`Entrada Beat 1: ${formatTime(deck.track.introStartSec)}`}
-              />
-            )}
-          {/* Suggested DJ Coro / Mix-Out Marker */}
-          {deck.source === 'local' &&
-            (suggestedMixOutSec ?? deck.track?.coroMixOutSec) != null &&
-            deck.duration > 4 && (
-              <div
-                className="absolute top-0 bottom-0 w-[3px] bg-[#FACC15] shadow-[0_0_6px_#FACC15] pointer-events-none z-10"
-                style={{
-                  left: `${Math.min(
-                    98,
-                    Math.max(
-                      2,
-                      (((suggestedMixOutSec ?? deck.track?.coroMixOutSec ?? 0) as number) /
-                        deck.duration) *
-                        100
-                    )
-                  )}%`,
-                }}
-                title={`Mezcla sugerida (Coro): ${formatTime(
-                  (suggestedMixOutSec ?? deck.track?.coroMixOutSec ?? 0) as number
-                )}`}
-              />
-            )}
         </div>
-
-        <span className="hidden md:inline text-[11px] font-mono-tabular text-slate-300 w-9 text-right shrink-0">
-          {formatTime(deck.duration)}
-        </span>
       </div>
     </div>
   );
@@ -1433,7 +1784,9 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
   return (
     <div
       className={`relative flex-1 min-w-0 flex flex-col gap-2 md:gap-0 md:flex-row md:items-stretch md:gap-1.5 xl:gap-2 p-2.5 md:p-0 rounded-xl md:rounded-none border md:border-0 ${
-        isEndingSoon ? 'border-red-500/80 bg-red-950/15 md:bg-transparent' : 'border-white/15 bg-[#101218] md:bg-transparent'
+        isEndingSoon
+          ? 'border-red-500/80 bg-red-950/15 md:bg-transparent'
+          : 'border-white/15 bg-[#101218] md:bg-transparent'
       }`}
     >
       {KeyPickerPopover}
@@ -1444,9 +1797,9 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <span
               className={`px-2 py-1 rounded border text-[11px] font-extrabold tracking-wide whitespace-nowrap shrink-0 ${
-                deck.id === 'A'
+                isDeckA
                   ? 'bg-[#22D3EE] border-[#22D3EE] text-[#090A0E]'
-                  : 'bg-[#EC287B] border-[#EC287B] text-white'
+                  : 'bg-[#F59E0B] border-[#F59E0B] text-[#090A0E]'
               }`}
             >
               DECK {deck.id}
@@ -1513,7 +1866,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
 
           <button
             type="button"
-            onClick={handleToggleIntroLoop}
+            onClick={() => handleToggleIntroLoop()}
             onContextMenu={(e) => {
               e.preventDefault();
               if (onCaptureIntroToPad && deck.source === 'local' && deck.track) {
@@ -1529,9 +1882,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
             title="Loop automático de la primera cola de inicio en tiempo"
           >
             <Repeat className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">
-              {introLoopActive ? 'Loop ON' : 'Auto Loop'}
-            </span>
+            <span className="truncate">{introLoopActive ? 'Loop ON' : 'Auto Loop'}</span>
           </button>
 
           <button
@@ -1607,12 +1958,12 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
             onClick={onTogglePlay}
             className={`w-13 h-11 rounded-xl border-2 flex items-center justify-center cursor-pointer active:scale-95 transition-all ${
               deck.isPlaying
-                ? deck.id === 'A'
+                ? isDeckA
                   ? 'border-[#22D3EE] bg-[#22D3EE] text-[#090A0E] shadow-[0_0_16px_rgba(34,211,238,0.55)]'
-                  : 'border-[#EC287B] bg-[#EC287B] text-white shadow-[0_0_16px_rgba(236,40,123,0.55)]'
-                : deck.id === 'A'
+                  : 'border-[#F59E0B] bg-[#F59E0B] text-[#090A0E] shadow-[0_0_16px_rgba(245,158,11,0.55)]'
+                : isDeckA
                 ? 'border-[#22D3EE] bg-[#0A0B0F] text-[#22D3EE]'
-                : 'border-[#EC287B] bg-[#0A0B0F] text-[#EC287B]'
+                : 'border-[#F59E0B] bg-[#0A0B0F] text-[#F59E0B]'
             }`}
             title={deck.isPlaying ? 'Pausar' : 'Reproducir'}
           >
@@ -1649,7 +2000,9 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
             onClick={() =>
               stripMode === 'tono'
                 ? onChangePitch(Math.max(-12, deck.pitchSemitones - 1))
-                : onChangePlaybackRate?.(Math.max(0.78, Number((playbackRate - 0.005).toFixed(4))))
+                : onChangePlaybackRate?.(
+                    Math.max(0.78, Number((playbackRate - 0.005).toFixed(4)))
+                  )
             }
             className="w-10 h-11 rounded-xl bg-[#0A0B0F] active:bg-[#1C202C] border border-white/20 text-white text-base font-extrabold flex items-center justify-center cursor-pointer"
             title={stripMode === 'tono' ? 'Bajar 1 semitono' : 'Bajar Pitch -0.5%'}
@@ -1689,7 +2042,9 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
             onClick={() =>
               stripMode === 'tono'
                 ? onChangePitch(Math.min(12, deck.pitchSemitones + 1))
-                : onChangePlaybackRate?.(Math.min(1.25, Number((playbackRate + 0.005).toFixed(4))))
+                : onChangePlaybackRate?.(
+                    Math.min(1.25, Number((playbackRate + 0.005).toFixed(4)))
+                  )
             }
             className="w-10 h-11 rounded-xl bg-[#0A0B0F] active:bg-[#1C202C] border border-white/20 text-white text-base font-extrabold flex items-center justify-center cursor-pointer"
             title={stripMode === 'tono' ? 'Subir 1 semitono' : 'Subir Pitch +0.5%'}

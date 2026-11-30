@@ -7,6 +7,15 @@ import {
 } from '../types/showlive';
 import { encodeWav, synthesizeFxBuffer } from './demoTracks';
 
+export interface DeckWaveformData {
+  durationSec: number;
+  overviewPeaks: Float32Array; // 240 bins, 0..1 normalized
+  overviewBass: Float32Array;  // 240 bins, 0..1 bass-vs-treble weight
+  scrollFps: number;
+  scrollAmps: Uint8Array;      // 0..255 amplitude envelope at scrollFps
+  scrollBass: Uint8Array;      // 0..255 bass weight at scrollFps
+}
+
 /**
  * Dual-delay-line Jungle pitch shifter using Web Audio API.
  * Shifts pitch in semitones (-12 to +12) without changing playback tempo.
@@ -186,6 +195,10 @@ class ShowLiveAudioEngine {
       }
     }
   }
+  private urlWaveformCache = new Map<string, DeckWaveformData>();
+  private waveformUrls: string[] = [];
+  private waveformListeners = new Set<() => void>();
+  private bufferWaveformCache = new WeakMap<AudioBuffer, DeckWaveformData>();
   private bufferAnalysisCache = new WeakMap<
     AudioBuffer,
     {
@@ -681,7 +694,8 @@ class ShowLiveAudioEngine {
     deckId: DeckId,
     url: string,
     overrideBpm?: number,
-    beats: 4 | 8 = 4
+    beats: 1 | 2 | 4 | 8 = 4,
+    overrideStartSec?: number
   ): Promise<{
     startSec: number;
     endSec: number;
@@ -709,7 +723,10 @@ class ShowLiveAudioEngine {
     }
 
     const analysis = this.analyzeBufferIntro(buffer);
-    const startSec = analysis.introStartSec;
+    const startSec =
+      typeof overrideStartSec === 'number' && Number.isFinite(overrideStartSec) && overrideStartSec >= 0
+        ? Math.min(Math.max(0, buffer.duration - 0.5), overrideStartSec)
+        : analysis.introStartSec;
     const bpm =
       overrideBpm && overrideBpm >= 50 && overrideBpm <= 200
         ? Math.round(overrideBpm)
@@ -748,6 +765,10 @@ class ShowLiveAudioEngine {
       bpm,
       totalDuration: buffer.duration,
     };
+  }
+
+  public isDeckIntroLoopActive(deckId: DeckId): boolean {
+    return this.deckLoops[deckId] !== null;
   }
 
   public getDeckIntroLoopPosition(deckId: DeckId): number | null {
@@ -1940,6 +1961,134 @@ class ShowLiveAudioEngine {
     return result;
   }
 
+  private extractWaveformData(buffer: AudioBuffer): DeckWaveformData {
+    const existing = this.bufferWaveformCache.get(buffer);
+    if (existing) return existing;
+
+    const sr = buffer.sampleRate;
+    const durationSec = buffer.length / sr;
+    const ch0 = buffer.getChannelData(0);
+    const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : ch0;
+
+    // 1. 240-bin overview waveform + 2-band bass/treble coloration
+    const overviewBins = 240;
+    const overviewPeaks = new Float32Array(overviewBins);
+    const overviewBass = new Float32Array(overviewBins);
+    const binSize = Math.max(1, Math.floor(buffer.length / overviewBins));
+    const ovStride = Math.max(1, Math.floor(binSize / 96));
+    const lpAlpha = Math.min(0.48, Math.max(0.015, (2 * Math.PI * 240) / (sr / ovStride)));
+    let lp = 0;
+    let ovMax = 0.001;
+
+    for (let b = 0; b < overviewBins; b++) {
+      const start = b * binSize;
+      const end = Math.min(buffer.length, start + binSize);
+      let peak = 0;
+      let lowSq = 0;
+      let fullSq = 0;
+      let cnt = 0;
+      for (let i = start; i < end; i += ovStride) {
+        const s = 0.5 * (ch0[i] + ch1[i]);
+        const abs = Math.abs(s);
+        if (abs > peak) peak = abs;
+        lp += lpAlpha * (s - lp);
+        lowSq += lp * lp;
+        fullSq += s * s;
+        cnt++;
+      }
+      overviewPeaks[b] = peak;
+      if (peak > ovMax) ovMax = peak;
+      const fullRms = Math.sqrt(fullSq / Math.max(1, cnt));
+      const lowRms = Math.sqrt(lowSq / Math.max(1, cnt));
+      overviewBass[b] = fullRms > 1e-4 ? Math.min(1, (lowRms / fullRms) * 1.15) : 0.5;
+    }
+    for (let b = 0; b < overviewBins; b++) {
+      overviewPeaks[b] = Math.min(1, Math.pow(overviewPeaks[b] / ovMax, 0.85));
+    }
+
+    // 2. 40 Hz scrolling beatgrid waveform (up to 6 minutes)
+    const scrollFps = 40;
+    const hop = Math.max(128, Math.round(sr / scrollFps));
+    const frameCount = Math.min(14400, Math.max(1, Math.floor(buffer.length / hop)));
+    const scrollAmps = new Uint8Array(frameCount);
+    const scrollBass = new Uint8Array(frameCount);
+    const scStride = Math.max(1, Math.floor(hop / 32));
+    const scAlpha = Math.min(0.48, Math.max(0.02, (2 * Math.PI * 220) / (sr / scStride)));
+    let scLp = 0;
+    const rawAmps = new Float32Array(frameCount);
+    let maxScroll = 0.001;
+
+    for (let f = 0; f < frameCount; f++) {
+      const start = f * hop;
+      const end = Math.min(buffer.length, start + hop);
+      let pk = 0;
+      let lowSq = 0;
+      let fullSq = 0;
+      let cnt = 0;
+      for (let i = start; i < end; i += scStride) {
+        const s = 0.5 * (ch0[i] + ch1[i]);
+        const abs = Math.abs(s);
+        if (abs > pk) pk = abs;
+        scLp += scAlpha * (s - scLp);
+        lowSq += scLp * scLp;
+        fullSq += s * s;
+        cnt++;
+      }
+      rawAmps[f] = pk;
+      if (pk > maxScroll) maxScroll = pk;
+      const fullRms = Math.sqrt(fullSq / Math.max(1, cnt));
+      const lowRms = Math.sqrt(lowSq / Math.max(1, cnt));
+      const bassRatio = fullRms > 1e-4 ? Math.min(1, (lowRms / fullRms) * 1.18) : 0.5;
+      scrollBass[f] = Math.round(bassRatio * 255);
+    }
+    for (let f = 0; f < frameCount; f++) {
+      const norm = Math.min(1, Math.pow(rawAmps[f] / maxScroll, 0.82));
+      scrollAmps[f] = Math.round(norm * 255);
+    }
+
+    const wf: DeckWaveformData = {
+      durationSec,
+      overviewPeaks,
+      overviewBass,
+      scrollFps,
+      scrollAmps,
+      scrollBass,
+    };
+    this.bufferWaveformCache.set(buffer, wf);
+    return wf;
+  }
+
+  private cacheWaveformForUrl(url: string, wf: DeckWaveformData) {
+    this.urlWaveformCache.set(url, wf);
+    this.waveformUrls = this.waveformUrls.filter((u) => u !== url);
+    this.waveformUrls.push(url);
+    while (this.waveformUrls.length > 12) {
+      const oldest = this.waveformUrls.shift();
+      if (oldest) this.urlWaveformCache.delete(oldest);
+    }
+    this.waveformListeners.forEach((cb) => cb());
+  }
+
+  public getWaveformData(url?: string | null): DeckWaveformData | null {
+    if (!url) return null;
+    const cached = this.urlWaveformCache.get(url);
+    if (cached) return cached;
+    const buf = this.urlBufferCache.get(url);
+    if (buf) {
+      const wf = this.extractWaveformData(buf);
+      this.cacheWaveformForUrl(url, wf);
+      return wf;
+    }
+    return null;
+  }
+
+  public subscribeWaveforms(cb: () => void): () => void {
+    this.waveformListeners.add(cb);
+    return () => {
+      this.waveformListeners.delete(cb);
+    };
+  }
+
   public async analyzeAudioUrl(url: string): Promise<{
     introStartSec: number;
     mixInCueSec: number;
@@ -1966,7 +2115,12 @@ class ShowLiveAudioEngine {
         return null;
       }
     }
-    return this.analyzeBufferIntro(buffer);
+    const analysis = this.analyzeBufferIntro(buffer);
+    if (!this.urlWaveformCache.has(url)) {
+      const wf = this.extractWaveformData(buffer);
+      this.cacheWaveformForUrl(url, wf);
+    }
+    return analysis;
   }
 
   public async extractIntroClipFromUrl(
@@ -2056,7 +2210,7 @@ class ShowLiveAudioEngine {
   private createBeatLoopBuffer(
     ctx: AudioContext,
     srcBuffer: AudioBuffer,
-    beats: 4 | 8,
+    beats: 1 | 2 | 4 | 8,
     bpm: number,
     startSec?: number
   ): AudioBuffer {

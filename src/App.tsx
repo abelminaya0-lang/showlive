@@ -62,6 +62,7 @@ import {
 } from './utils/bpmUtils';
 
 const loadDeckPanel = () => import('./components/DeckPanel');
+const loadDualWaveformStrip = () => import('./components/DualWaveformStrip');
 const loadMixerPanel = () => import('./components/MixerPanel');
 const loadLibraryPanel = () => import('./components/LibraryPanel');
 const loadSamplerPanel = () => import('./components/SamplerPanel');
@@ -71,6 +72,9 @@ const loadAdminDashboard = () => import('./components/AdminDashboardView');
 const loadLoginView = () => import('./components/LoginView');
 
 const DeckPanel = lazy(() => loadDeckPanel().then((m) => ({ default: m.DeckPanel })));
+const DualWaveformStrip = lazy(() =>
+  loadDualWaveformStrip().then((m) => ({ default: m.DualWaveformStrip }))
+);
 const MixerPanel = lazy(() => loadMixerPanel().then((m) => ({ default: m.MixerPanel })));
 const LibraryPanel = lazy(() => loadLibraryPanel().then((m) => ({ default: m.LibraryPanel })));
 const SamplerPanel = lazy(() => loadSamplerPanel().then((m) => ({ default: m.SamplerPanel })));
@@ -3546,8 +3550,17 @@ export default function App() {
         </div>
       </div>
 
+      {/* Top Dual Scrolling Beatgrid Waveforms Banner (Desktop & Tablet) */}
+      {workspaceMode !== 'pads' && (
+        <DualWaveformStrip
+          deckA={deckA}
+          deckB={deckB}
+          onSeek={(deckId, timeSec) => handleSeek(deckId, timeSec)}
+        />
+      )}
+
       {/* Main Studio Body */}
-      <main className="flex-1 min-h-0 p-2 sm:p-2.5 flex flex-col gap-2 xl:gap-2.5 overflow-hidden">
+      <main className="flex-1 min-h-0 p-1.5 sm:p-2 flex flex-col gap-1.5 xl:gap-2 overflow-hidden">
         {/* Mobile Deck A / Deck B Quick Switcher (shown in mobile Decks mode) */}
         {workspaceMode !== 'pads' && mobileTab === 'decks' && (
           <div className="flex md:hidden items-center gap-1.5 shrink-0">
@@ -3617,8 +3630,8 @@ export default function App() {
             workspaceMode === 'pads'
               ? 'fixed -left-[10000px] top-0 w-[800px] h-[360px] opacity-0 pointer-events-none'
               : mobileTab === 'decks' || mobileTab === 'mixer'
-              ? 'flex flex-col flex-1 min-h-0 gap-2 md:flex-none md:flex-row md:items-stretch md:gap-2 xl:gap-2.5 md:h-[45%] lg:h-[47%] xl:h-[50%] md:min-h-[250px] lg:min-h-[264px] xl:min-h-0 shrink-0'
-              : 'fixed -left-[10000px] top-0 w-[720px] h-[320px] opacity-0 pointer-events-none md:static md:left-auto md:top-auto md:w-auto md:opacity-100 md:pointer-events-auto md:flex md:flex-none md:flex-row md:items-stretch md:gap-2 xl:gap-2.5 md:h-[45%] lg:h-[47%] xl:h-[50%] md:min-h-[250px] lg:min-h-[264px] xl:min-h-0 shrink-0'
+              ? 'flex flex-col flex-1 min-h-0 gap-2 md:flex-none md:flex-row md:items-stretch md:gap-2 xl:gap-2.5 md:h-[43%] lg:h-[45%] xl:h-[47%] md:min-h-[240px] lg:min-h-[256px] xl:min-h-0 shrink-0'
+              : 'fixed -left-[10000px] top-0 w-[720px] h-[320px] opacity-0 pointer-events-none md:static md:left-auto md:top-auto md:w-auto md:opacity-100 md:pointer-events-auto md:flex md:flex-none md:flex-row md:items-stretch md:gap-2 xl:gap-2.5 md:h-[43%] lg:h-[45%] xl:h-[47%] md:min-h-[240px] lg:min-h-[256px] xl:min-h-0 shrink-0'
           }
         >
           <div
