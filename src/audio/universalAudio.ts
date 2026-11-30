@@ -50,6 +50,12 @@ export function inferStandardMimeFromName(fileName: string, mimeHint?: string): 
   }
   if (lower.endsWith('.wma')) return 'audio/x-ms-wma';
   if (lower.endsWith('.amr')) return 'audio/amr';
+  if (lower.endsWith('.ac3') || lower.endsWith('.eac3')) return 'audio/ac3';
+  if (lower.endsWith('.ape')) return 'audio/x-ape';
+  if (lower.endsWith('.wv')) return 'audio/x-wavpack';
+  if (lower.endsWith('.caf')) return 'audio/x-caf';
+  if (lower.endsWith('.mka')) return 'audio/x-matroska';
+  if (lower.endsWith('.m4r')) return 'audio/mp4';
   if (lower.endsWith('.mp4') || lower.endsWith('.m4v')) return 'video/mp4';
   if (lower.endsWith('.webm')) return 'video/webm';
   if (lower.endsWith('.mov')) return 'video/quicktime';
@@ -64,6 +70,7 @@ export function inferStandardMimeFromName(fileName: string, mimeHint?: string): 
   if (hint === 'audio/x-flac') return 'audio/flac';
   if (hint === 'audio/x-m4a') return 'audio/mp4';
   if (hint === 'audio/x-aac') return 'audio/aac';
+  if (hint === 'application/ogg') return 'audio/ogg';
   if (hint.startsWith('audio/') || hint.startsWith('video/')) return hint;
   return VIDEO_EXT_RE.test(lower) ? 'video/mp4' : 'audio/mpeg';
 }
@@ -73,8 +80,12 @@ export function sniffMediaTypeFromHeader(
   fileName: string,
   mimeHint?: string
 ): { mimeType: string; isVideo: boolean; isHtml: boolean; container: string } {
-  const txtHead = readAscii(header, 0, 32).trimStart().toLowerCase();
-  if (txtHead.startsWith('<!doctype') || txtHead.startsWith('<html')) {
+  const txtHead = readAscii(header, 0, 64).trimStart().toLowerCase();
+  if (
+    txtHead.startsWith('<!doctype') ||
+    txtHead.startsWith('<html') ||
+    (txtHead.startsWith('{') && txtHead.includes('"error"'))
+  ) {
     return { mimeType: 'text/html', isVideo: false, isHtml: true, container: 'html' };
   }
 
@@ -395,8 +406,14 @@ function browserCanPlayMimeNatively(mimeType: string): boolean {
     mimeType === 'audio/aiff' ||
     mimeType === 'audio/x-ms-wma' ||
     mimeType === 'audio/amr' ||
+    mimeType === 'audio/ac3' ||
+    mimeType === 'audio/x-ape' ||
+    mimeType === 'audio/x-wavpack' ||
+    mimeType === 'audio/x-caf' ||
+    mimeType === 'audio/x-matroska' ||
     mimeType === 'video/x-msvideo' ||
-    mimeType === 'video/x-flv'
+    mimeType === 'video/x-flv' ||
+    mimeType === 'video/3gpp'
   ) {
     return false;
   }

@@ -46,9 +46,12 @@ import {
   DriveAuthError,
   clearDriveMediaCache,
   downloadDriveMediaObjectUrl,
+  getCachedDriveTrackAnalysis,
   getDescendantFolderIds,
   listDriveFolders,
   listDriveMusicFiles,
+  setCachedDriveTrackAnalysis,
+  updateDriveMediaCacheEntry,
 } from './services/googleDriveService';
 import {
   computeTempoSync,
@@ -257,6 +260,10 @@ export default function App() {
   const loggedEntryForUidRef = useRef<string | null>(null);
   const cloudSaveTimerRef = useRef<number | null>(null);
   const driveReqSeqRef = useRef(0);
+  const driveFailedIdsRef = useRef<Set<string>>(new Set());
+  const driveDeckLoadSeqRef = useRef<Record<DeckId, number>>({ A: 0, B: 0 });
+  const driveAccountEmailRef = useRef<string | null>(null);
+  driveAccountEmailRef.current = driveAccountEmail;
   const driveFoldersRef = useRef(driveFolders);
   driveFoldersRef.current = driveFolders;
   const driveFilesRef = useRef(driveFiles);
@@ -923,13 +930,22 @@ export default function App() {
       const src = overrideSource ?? autoDjSourceRef.current;
 
       if (src.sourceType === 'drive' && driveFilesRef.current.length > 0) {
-        return driveFilesRef.current.map((f) => ({
-          kind: 'drive' as const,
-          id: `drive-${f.id}`,
-          name: f.name,
-          bpm: extractBpmFromTrackName(f.name),
-          driveFile: f,
-        }));
+        const playableDriveFiles = driveFilesRef.current.filter(
+          (f) => !driveFailedIdsRef.current.has(`drive-${f.id}`)
+        );
+        const candidates =
+          playableDriveFiles.length > 0 ? playableDriveFiles : driveFilesRef.current;
+        return candidates.map((f) => {
+          const cachedMeta = getCachedDriveTrackAnalysis(f.id);
+          return {
+            kind: 'drive' as const,
+            id: `drive-${f.id}`,
+            name: f.name,
+            bpm: cachedMeta?.bpm ?? extractBpmFromTrackName(f.name),
+            musicalKey: cachedMeta?.musicalKey,
+            driveFile: f,
+          };
+        });
       }
 
       const allTracks = overrideTracks ?? tracksRef.current;
@@ -1042,12 +1058,27 @@ export default function App() {
           entry.driveFile
         );
         const parsedBpm = extractBpmFromTrackName(entry.driveFile.name);
+        const cachedMeta = getCachedDriveTrackAnalysis(entry.driveFile.id);
         const analysis = await audioEngine.analyzeAudioUrl(objectUrl);
+        if (analysis) {
+          setCachedDriveTrackAnalysis(entry.driveFile.id, {
+            bpm: parsedBpm ?? analysis.detectedBpm,
+            musicalKey: analysis.detectedKey,
+            introStartSec: analysis.introStartSec,
+            outroStartSec: analysis.outroStartSec,
+            beatOffsetSec: analysis.beatOffsetSec,
+            barOffsetSec: analysis.barOffsetSec,
+            coroStartSec: analysis.coroStartSec,
+            coroMixOutSec: analysis.coroMixOutSec,
+            coroDropInSec: analysis.coroDropInSec,
+            mixInCueSec: analysis.mixInCueSec,
+          });
+        }
         return {
           id: `drive-${entry.driveFile.id}`,
           name: entry.driveFile.name,
-          bpm: parsedBpm ?? analysis?.detectedBpm ?? undefined,
-          musicalKey: analysis?.detectedKey,
+          bpm: parsedBpm ?? cachedMeta?.bpm ?? analysis?.detectedBpm ?? undefined,
+          musicalKey: cachedMeta?.musicalKey ?? analysis?.detectedKey,
           durationSec,
           sourceType: 'file',
           audioUrl: isVideo ? undefined : objectUrl,
@@ -1055,24 +1086,32 @@ export default function App() {
           isVideo,
           playlistIds: [],
           hasAiLyrics: false,
-          introStartSec: analysis?.introStartSec,
-          outroStartSec: analysis?.outroStartSec,
-          beatOffsetSec: analysis?.beatOffsetSec,
-          barOffsetSec: analysis?.barOffsetSec,
-          coroStartSec: analysis?.coroStartSec,
-          coroMixOutSec: analysis?.coroMixOutSec,
-          coroDropInSec: analysis?.coroDropInSec,
-          mixInCueSec: analysis?.mixInCueSec,
+          introStartSec: cachedMeta?.introStartSec ?? analysis?.introStartSec,
+          outroStartSec: cachedMeta?.outroStartSec ?? analysis?.outroStartSec,
+          beatOffsetSec: cachedMeta?.beatOffsetSec ?? analysis?.beatOffsetSec,
+          barOffsetSec: cachedMeta?.barOffsetSec ?? analysis?.barOffsetSec,
+          coroStartSec: cachedMeta?.coroStartSec ?? analysis?.coroStartSec,
+          coroMixOutSec: cachedMeta?.coroMixOutSec ?? analysis?.coroMixOutSec,
+          coroDropInSec: cachedMeta?.coroDropInSec ?? analysis?.coroDropInSec,
+          mixInCueSec: cachedMeta?.mixInCueSec ?? analysis?.mixInCueSec,
         };
       } catch (err: any) {
         if (err instanceof DriveAuthError) {
           clearDriveAccessToken();
           setNeedsDriveAuth(true);
+          showToast(err.message);
+        } else {
+          driveFailedIdsRef.current.add(entry.id);
+          autoDjPlayedIdsRef.current.add(entry.id);
+          showToast(
+            err?.message ||
+              `No se pudo reproducir "${entry.driveFile.name}" de Drive; saltando pista`
+          );
         }
         return null;
       }
     },
-    [resolveTrackMediaUrl]
+    [resolveTrackMediaUrl, showToast]
   );
 
   const loadPoolTrackToDeck = useCallback(
@@ -1138,84 +1177,96 @@ export default function App() {
           ? extractBpmFromTrackName(activeTrack.name)
           : null;
 
-      const pick = pickNextAutoDjCandidate(pool, {
-        currentId: activeTrack?.id || null,
-        excludeId: forceReplace ? otherDeck.track?.id || null : null,
-        outgoingBpm: activeEffectiveBpm,
-        outgoingKey: activeTrack?.musicalKey,
-        playedIds: autoDjPlayedIdsRef.current,
-      });
-      if (!pick) return;
+      let remainingPool = pool;
+      const maxAttempts = Math.min(3, Math.max(1, pool.length));
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const pick = pickNextAutoDjCandidate(remainingPool, {
+          currentId: activeTrack?.id || null,
+          excludeId: forceReplace ? otherDeck.track?.id || null : null,
+          outgoingBpm: activeEffectiveBpm,
+          outgoingKey: activeTrack?.musicalKey,
+          playedIds: autoDjPlayedIdsRef.current,
+        });
+        if (!pick) return;
 
-      if (pick.resetCycle) {
-        autoDjPlayedIdsRef.current.clear();
-        if (activeTrack?.id) {
-          autoDjPlayedIdsRef.current.add(activeTrack.id);
+        if (pick.resetCycle) {
+          autoDjPlayedIdsRef.current.clear();
+          if (activeTrack?.id) {
+            autoDjPlayedIdsRef.current.add(activeTrack.id);
+          }
         }
-      }
 
-      const preloadKey = `${otherDeckId}:${pick.item.id}`;
-      if (autoDjPreloadKeyRef.current === preloadKey) return;
-      autoDjPreloadKeyRef.current = preloadKey;
-
-      setAutoDjNextInfo((prev) => ({
-        ...prev,
-        name: pick.item.name,
-        bpm: pick.sync.incomingBaseBpm || pick.item.bpm || null,
-        targetRate: pick.sync.ratio,
-        syncModeLabel: pick.sync.label,
-      }));
-
-      try {
-        const resolved = await resolveAutoDjEntryToTrack(pick.item);
-        if (!resolved) return;
-
-        // Re-check if the deck was touched while downloading
-        const latestOther = otherDeckId === 'A' ? deckARef.current : deckBRef.current;
-        if (latestOther.isPlaying && !forceReplace) return;
-
-        const refinedSync = computeTempoSync(
-          activeEffectiveBpm,
-          resolved.bpm ?? extractBpmFromTrackName(resolved.name)
-        );
-
-        // Reset standby deck EQ cleanly so it's ready for a club transition
-        setMixer((prev) => ({
-          ...prev,
-          [otherDeckId]: { high: 0, mid: 0, low: 0, filter: 0, volume: 1.0 },
-        }));
-
-        const mixCueSec = resolved.mixInCueSec ?? resolved.introStartSec ?? 0;
-        const loaded = await loadPoolTrackToDeck(
-          otherDeckId,
-          resolved,
-          false,
-          refinedSync.ratio,
-          refinedSync.mode === 'fallback' ? null : refinedSync.targetBpm,
-          mixCueSec
-        );
-
-        const readyMixCueSec = loaded.mixInCueSec ?? loaded.introStartSec ?? 0;
-        const mediaSrc = loaded.videoUrl || loaded.audioUrl || null;
-        await audioEngine.waitForDeckReadyAndSeek(
-          otherDeckId,
-          readyMixCueSec,
-          refinedSync.ratio,
-          true,
-          mediaSrc
-        );
+        const preloadKey = `${otherDeckId}:${pick.item.id}`;
+        if (autoDjPreloadKeyRef.current === preloadKey) return;
+        autoDjPreloadKeyRef.current = preloadKey;
 
         setAutoDjNextInfo((prev) => ({
           ...prev,
-          name: loaded.name,
-          bpm: loaded.bpm ?? refinedSync.incomingBaseBpm ?? null,
-          targetRate: refinedSync.ratio,
-          syncModeLabel: refinedSync.label,
-          suggestedMixInSec: readyMixCueSec,
+          name: pick.item.name,
+          bpm: pick.sync.incomingBaseBpm || pick.item.bpm || null,
+          targetRate: pick.sync.ratio,
+          syncModeLabel: pick.sync.label,
         }));
-      } finally {
-        if (autoDjPreloadKeyRef.current === preloadKey) {
-          autoDjPreloadKeyRef.current = null;
+
+        try {
+          const resolved = await resolveAutoDjEntryToTrack(pick.item);
+          if (!resolved) {
+            if (!getDriveAccessToken() && pick.item.kind === 'drive') {
+              return;
+            }
+            remainingPool = remainingPool.filter((entry) => entry.id !== pick.item.id);
+            if (remainingPool.length === 0) return;
+            continue;
+          }
+
+          // Re-check if the deck was touched while downloading
+          const latestOther = otherDeckId === 'A' ? deckARef.current : deckBRef.current;
+          if (latestOther.isPlaying && !forceReplace) return;
+
+          const refinedSync = computeTempoSync(
+            activeEffectiveBpm,
+            resolved.bpm ?? extractBpmFromTrackName(resolved.name)
+          );
+
+          // Reset standby deck EQ cleanly so it's ready for a club transition
+          setMixer((prev) => ({
+            ...prev,
+            [otherDeckId]: { high: 0, mid: 0, low: 0, filter: 0, volume: 1.0 },
+          }));
+
+          const mixCueSec = resolved.mixInCueSec ?? resolved.introStartSec ?? 0;
+          const loaded = await loadPoolTrackToDeck(
+            otherDeckId,
+            resolved,
+            false,
+            refinedSync.ratio,
+            refinedSync.mode === 'fallback' ? null : refinedSync.targetBpm,
+            mixCueSec
+          );
+
+          const readyMixCueSec = loaded.mixInCueSec ?? loaded.introStartSec ?? 0;
+          const mediaSrc = loaded.videoUrl || loaded.audioUrl || null;
+          await audioEngine.waitForDeckReadyAndSeek(
+            otherDeckId,
+            readyMixCueSec,
+            refinedSync.ratio,
+            true,
+            mediaSrc
+          );
+
+          setAutoDjNextInfo((prev) => ({
+            ...prev,
+            name: loaded.name,
+            bpm: loaded.bpm ?? refinedSync.incomingBaseBpm ?? null,
+            targetRate: refinedSync.ratio,
+            syncModeLabel: refinedSync.label,
+            suggestedMixInSec: readyMixCueSec,
+          }));
+          return;
+        } finally {
+          if (autoDjPreloadKeyRef.current === preloadKey) {
+            autoDjPreloadKeyRef.current = null;
+          }
         }
       }
     },
@@ -1277,6 +1328,54 @@ export default function App() {
             : t
         )
       );
+      if (analysis.trackId.startsWith('drive-')) {
+        setCachedDriveTrackAnalysis(analysis.trackId, {
+          bpm: analysis.detectedBpm,
+          musicalKey: analysis.detectedKey,
+          introStartSec: analysis.introStartSec,
+          outroStartSec: analysis.outroStartSec,
+          beatOffsetSec: analysis.beatOffsetSec,
+          barOffsetSec: analysis.barOffsetSec,
+          coroStartSec: analysis.coroStartSec,
+          coroMixOutSec: analysis.coroMixOutSec,
+          coroDropInSec: analysis.coroDropInSec,
+          mixInCueSec: analysis.mixInCueSec,
+        });
+      }
+    },
+    []
+  );
+
+  const handleDeckMediaRecovered = useCallback(
+    (deckId: DeckId, trackId: string, recoveredUrl: string, isVideo: boolean) => {
+      setDeck(deckId, (prev) => {
+        if (!prev.track || prev.track.id !== trackId) return prev;
+        return {
+          ...prev,
+          track: {
+            ...prev.track,
+            audioUrl: isVideo ? undefined : recoveredUrl,
+            videoUrl: isVideo ? recoveredUrl : undefined,
+            isVideo,
+          },
+        };
+      });
+      if (trackId.startsWith('drive-')) {
+        updateDriveMediaCacheEntry(trackId, recoveredUrl, isVideo);
+      } else {
+        setTracks((prev) =>
+          prev.map((t) =>
+            t.id === trackId
+              ? {
+                  ...t,
+                  audioUrl: isVideo ? undefined : recoveredUrl,
+                  videoUrl: isVideo ? recoveredUrl : undefined,
+                  isVideo,
+                }
+              : t
+          )
+        );
+      }
     },
     []
   );
@@ -2114,6 +2213,7 @@ export default function App() {
       setAutoDjSource(chosenSource);
       autoDjSourceRef.current = chosenSource;
       autoDjPlayedIdsRef.current.clear();
+      driveFailedIdsRef.current.clear();
       setAutoDjPhase('standby');
 
       const bothEmpty = !dA.track && !dA.youtubeId && !dB.track && !dB.youtubeId;
@@ -2137,9 +2237,12 @@ export default function App() {
       }));
 
       if (explicitSource && !dA.isPlaying && !dB.isPlaying && pool.length > 0) {
-        // Fresh folder DJ session: load track 1 into Deck A, start playing, pre-queue best BPM match into Deck B
-        const firstEntry = pool[0];
-        const firstTrack = await resolveAutoDjEntryToTrack(firstEntry);
+        // Fresh folder DJ session: find first playable track, load Deck A, start playing, pre-queue Deck B
+        let firstTrack: TrackItem | null = null;
+        for (let i = 0; i < Math.min(4, pool.length); i++) {
+          firstTrack = await resolveAutoDjEntryToTrack(pool[i]);
+          if (firstTrack || (!getDriveAccessToken() && pool[i].kind === 'drive')) break;
+        }
         if (firstTrack) {
           autoDjPlayedIdsRef.current.add(firstTrack.id);
           setMixer((prev) => ({
@@ -2152,6 +2255,9 @@ export default function App() {
           showToast(`Auto DJ iniciado en "${chosenSource.label}": adaptando BPM y mezclas en coro`);
           return;
         }
+        setMixer((prev) => ({ ...prev, autoMixEnabled: false }));
+        setAutoDjPhase('idle');
+        return;
       }
 
       if (dA.isPlaying && dA.source === 'local') {
@@ -2212,11 +2318,19 @@ export default function App() {
         setDeck('B', (prev) => ({ ...prev, isPlaying: true }));
         await ensureOppositeDeckQueued('B', dB.track, Boolean(explicitSource), chosenSource);
       } else if (bothEmpty && pool.length > 0) {
-        const firstTrack = await resolveAutoDjEntryToTrack(pool[0]);
+        let firstTrack: TrackItem | null = null;
+        for (let i = 0; i < Math.min(4, pool.length); i++) {
+          firstTrack = await resolveAutoDjEntryToTrack(pool[i]);
+          if (firstTrack || (!getDriveAccessToken() && pool[i].kind === 'drive')) break;
+        }
         if (firstTrack) {
           autoDjPlayedIdsRef.current.add(firstTrack.id);
           await loadPoolTrackToDeck('A', firstTrack, true, 1, null);
           await ensureOppositeDeckQueued('A', firstTrack, true, chosenSource);
+        } else {
+          setMixer((prev) => ({ ...prev, autoMixEnabled: false }));
+          setAutoDjPhase('idle');
+          return;
         }
       }
 
@@ -2664,6 +2778,9 @@ export default function App() {
       }
 
       const reqId = ++driveReqSeqRef.current;
+      if (refreshFolders) {
+        driveFailedIdsRef.current.clear();
+      }
       setDriveLoading(true);
       setDriveError(null);
       setDriveQuery(query);
@@ -2732,12 +2849,20 @@ export default function App() {
     if (driveConnecting) return;
     setDriveConnecting(true);
     setDriveError(null);
-    setDriveHasLoaded(false);
     try {
       const { user, accessToken, email } = await signInGoogleForDrive({
         allowRedirectFallback: true,
       });
       const accountEmail = email || user?.email || null;
+      const prevEmail = driveAccountEmailRef.current;
+      if (
+        prevEmail &&
+        accountEmail &&
+        prevEmail.toLowerCase() !== accountEmail.toLowerCase()
+      ) {
+        clearDriveMediaCache();
+      }
+      driveFailedIdsRef.current.clear();
       setDriveAccountEmail(accountEmail);
       setNeedsDriveAuth(false);
       setDriveSelectedFolderId(null);
@@ -2817,17 +2942,22 @@ export default function App() {
     }
 
     audioEngine.resume();
+    const loadSeq = ++driveDeckLoadSeqRef.current[deckId];
     setDriveLoadingFileId(file.id);
     setDriveError(null);
     showToast(`Cargando desde Drive: ${file.name}...`);
 
     try {
       const { objectUrl, durationSec, isVideo } = await downloadDriveMediaObjectUrl(token, file);
+      if (loadSeq !== driveDeckLoadSeqRef.current[deckId]) return;
+
       const parsedBpm = extractBpmFromTrackName(file.name);
+      const cachedMeta = getCachedDriveTrackAnalysis(file.id);
       const track: TrackItem = {
         id: `drive-${file.id}`,
         name: file.name,
-        bpm: parsedBpm ?? undefined,
+        bpm: parsedBpm ?? cachedMeta?.bpm ?? undefined,
+        musicalKey: cachedMeta?.musicalKey,
         durationSec,
         sourceType: 'file',
         audioUrl: isVideo ? undefined : objectUrl,
@@ -2835,6 +2965,14 @@ export default function App() {
         isVideo,
         playlistIds: [],
         hasAiLyrics: false,
+        introStartSec: cachedMeta?.introStartSec,
+        outroStartSec: cachedMeta?.outroStartSec,
+        beatOffsetSec: cachedMeta?.beatOffsetSec,
+        barOffsetSec: cachedMeta?.barOffsetSec,
+        coroStartSec: cachedMeta?.coroStartSec,
+        coroMixOutSec: cachedMeta?.coroMixOutSec,
+        coroDropInSec: cachedMeta?.coroDropInSec,
+        mixInCueSec: cachedMeta?.mixInCueSec,
       };
       deckConsumedRef.current[deckId] = false;
       setDeck(deckId, (prev) => ({
@@ -2855,6 +2993,7 @@ export default function App() {
       setMobileActiveDeck(deckId);
       showToast(`Listo en Deck ${deckId}: ${file.name} (pulsa Play)`);
     } catch (err: any) {
+      if (loadSeq !== driveDeckLoadSeqRef.current[deckId]) return;
       if (err instanceof DriveAuthError) {
         clearDriveAccessToken();
         setNeedsDriveAuth(true);
@@ -2866,7 +3005,7 @@ export default function App() {
         showToast(errMsg);
       }
     } finally {
-      setDriveLoadingFileId(null);
+      setDriveLoadingFileId((cur) => (cur === file.id ? null : cur));
     }
   };
 
@@ -3375,9 +3514,13 @@ export default function App() {
                 setDeckA((p) =>
                   p.track ? { ...p, track: { ...p.track, musicalKey: k } } : p
                 );
-                setTracks((prev) =>
-                  prev.map((t) => (t.id === id ? { ...t, musicalKey: k } : t))
-                );
+                if (id.startsWith('drive-')) {
+                  setCachedDriveTrackAnalysis(id, { musicalKey: k });
+                } else {
+                  setTracks((prev) =>
+                    prev.map((t) => (t.id === id ? { ...t, musicalKey: k } : t))
+                  );
+                }
               }}
               onChangeSource={(src) => handleChangeSource('A', src)}
               onToggleExpand={() =>
@@ -3397,12 +3540,19 @@ export default function App() {
               onUnloadTrack={() => handleUnloadDeck('A')}
               onCaptureIntroToPad={handleCaptureDeckIntro}
               onPlaybackError={(msg) => showToast(msg)}
-              onDetectedBpm={(bpm) =>
+              onDetectedBpm={(bpm) => {
+                const trackId = deckARef.current.track?.id;
+                if (trackId?.startsWith('drive-')) {
+                  setCachedDriveTrackAnalysis(trackId, { bpm });
+                }
                 setDeckA((p) =>
                   p.track && !p.track.bpm ? { ...p, track: { ...p.track, bpm } } : p
-                )
-              }
+                );
+              }}
               onTrackAnalysis={(analysis) => handleDeckTrackAnalysis('A', analysis)}
+              onTrackMediaRecovered={(trackId, recoveredUrl, isVideo) =>
+                handleDeckMediaRecovered('A', trackId, recoveredUrl, isVideo)
+              }
               suggestedMixOutSec={
                 deckA.track && deckA.duration > 5
                   ? computeTrackMixOutSec(deckA.track, deckA.duration, autoDjMixStyle)
@@ -3468,9 +3618,13 @@ export default function App() {
                 setDeckB((p) =>
                   p.track ? { ...p, track: { ...p.track, musicalKey: k } } : p
                 );
-                setTracks((prev) =>
-                  prev.map((t) => (t.id === id ? { ...t, musicalKey: k } : t))
-                );
+                if (id.startsWith('drive-')) {
+                  setCachedDriveTrackAnalysis(id, { musicalKey: k });
+                } else {
+                  setTracks((prev) =>
+                    prev.map((t) => (t.id === id ? { ...t, musicalKey: k } : t))
+                  );
+                }
               }}
               onChangeSource={(src) => handleChangeSource('B', src)}
               onToggleExpand={() =>
@@ -3490,12 +3644,19 @@ export default function App() {
               onUnloadTrack={() => handleUnloadDeck('B')}
               onCaptureIntroToPad={handleCaptureDeckIntro}
               onPlaybackError={(msg) => showToast(msg)}
-              onDetectedBpm={(bpm) =>
+              onDetectedBpm={(bpm) => {
+                const trackId = deckBRef.current.track?.id;
+                if (trackId?.startsWith('drive-')) {
+                  setCachedDriveTrackAnalysis(trackId, { bpm });
+                }
                 setDeckB((p) =>
                   p.track && !p.track.bpm ? { ...p, track: { ...p.track, bpm } } : p
-                )
-              }
+                );
+              }}
               onTrackAnalysis={(analysis) => handleDeckTrackAnalysis('B', analysis)}
+              onTrackMediaRecovered={(trackId, recoveredUrl, isVideo) =>
+                handleDeckMediaRecovered('B', trackId, recoveredUrl, isVideo)
+              }
               suggestedMixOutSec={
                 deckB.track && deckB.duration > 5
                   ? computeTrackMixOutSec(deckB.track, deckB.duration, autoDjMixStyle)

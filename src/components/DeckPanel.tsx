@@ -59,6 +59,11 @@ interface DeckPanelProps {
     mixInCueSec: number;
     detectedKey?: string;
   }) => void;
+  onTrackMediaRecovered?: (
+    trackId: string,
+    recoveredUrl: string,
+    isVideo: boolean
+  ) => void;
   suggestedMixOutSec?: number | null;
 }
 
@@ -91,6 +96,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
   onPlaybackError,
   onDetectedBpm,
   onTrackAnalysis,
+  onTrackMediaRecovered,
   suggestedMixOutSec,
 }) => {
   const mediaRef = useRef<HTMLVideoElement | null>(null);
@@ -136,6 +142,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
       try {
         const recoveredUrl = await recoverPlayableObjectUrl(failedUrl, trackName);
         setResolvedUrl(recoveredUrl);
+        onTrackMediaRecovered?.(trackId, recoveredUrl, false);
       } catch (err: any) {
         onSetPlaying?.(false);
         onPlaybackError?.(
@@ -146,7 +153,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
         setIsRecoveringAudio(false);
       }
     },
-    [onPlaybackError, onSetPlaying]
+    [onPlaybackError, onSetPlaying, onTrackMediaRecovered]
   );
 
   const attemptAudioRecoveryRef = useRef(attemptAudioRecovery);

@@ -173,6 +173,19 @@ class ShowLiveAudioEngine {
   private decks: Record<DeckId, DeckGraph | null> = { A: null, B: null };
   private fxBufferCache = new Map<string, AudioBuffer>();
   private urlBufferCache = new Map<string, AudioBuffer>();
+  private trackDecodeUrls: string[] = [];
+
+  private cacheTrackAudioBuffer(url: string, buffer: AudioBuffer) {
+    this.urlBufferCache.set(url, buffer);
+    this.trackDecodeUrls = this.trackDecodeUrls.filter((u) => u !== url);
+    this.trackDecodeUrls.push(url);
+    while (this.trackDecodeUrls.length > 8) {
+      const oldest = this.trackDecodeUrls.shift();
+      if (oldest) {
+        this.urlBufferCache.delete(oldest);
+      }
+    }
+  }
   private bufferAnalysisCache = new WeakMap<
     AudioBuffer,
     {
@@ -524,7 +537,7 @@ class ShowLiveAudioEngine {
     if (!el) return null;
 
     // Wait up to 4000ms for metadata so seeking works reliably
-    if (el.readyState < 1) {
+    if (el.readyState < 1 && !el.error) {
       await new Promise<void>((resolve) => {
         let done = false;
         const finish = () => {
@@ -541,6 +554,7 @@ class ShowLiveAudioEngine {
         window.setTimeout(finish, 4000);
       });
     }
+    if (el.error) return null;
 
     const clampedRate = Math.max(
       0.75,
@@ -1830,7 +1844,7 @@ class ShowLiveAudioEngine {
         const res = await fetch(url);
         const arr = await res.arrayBuffer();
         buffer = await ctx.decodeAudioData(arr);
-        this.urlBufferCache.set(url, buffer);
+        this.cacheTrackAudioBuffer(url, buffer);
       } catch {
         return null;
       }
@@ -1858,7 +1872,7 @@ class ShowLiveAudioEngine {
         const res = await fetch(url);
         const arr = await res.arrayBuffer();
         buffer = await ctx.decodeAudioData(arr);
-        this.urlBufferCache.set(url, buffer);
+        this.cacheTrackAudioBuffer(url, buffer);
       } catch {
         return null;
       }

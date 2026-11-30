@@ -1529,7 +1529,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                     const ext =
                       file.fileExtension?.toUpperCase() ||
                       file.name.split('.').pop()?.toUpperCase() ||
-                      (file.mimeType.startsWith('video/') ? 'VIDEO' : 'AUDIO');
+                      ((file.mimeType || '').startsWith('video/') ? 'VIDEO' : 'AUDIO');
                     const sizeLabel = formatDriveFileSize(file.size);
                     const isRecommendedMatch =
                       driveRecommendMode && match && match.tier !== 'none';

@@ -1,5 +1,5 @@
 import { DriveFolder, DriveMusicFile } from '../types/showlive';
-import { ensurePlayableMediaBlob } from '../audio/universalAudio';
+import { ensurePlayableMediaBlob, recoverPlayableObjectUrl } from '../audio/universalAudio';
 
 const DRIVE_FILES_API = 'https://www.googleapis.com/drive/v3/files';
 
@@ -12,13 +12,28 @@ export class DriveAuthError extends Error {
   }
 }
 
-interface CachedMediaEntry {
+export interface CachedMediaEntry {
   objectUrl: string;
   durationSec: number;
   isVideo: boolean;
 }
 
+export interface CachedDriveTrackAnalysis {
+  bpm?: number;
+  musicalKey?: string;
+  introStartSec?: number;
+  mixInCueSec?: number;
+  outroStartSec?: number;
+  beatOffsetSec?: number;
+  barOffsetSec?: number;
+  coroStartSec?: number;
+  coroMixOutSec?: number;
+  coroDropInSec?: number;
+}
+
 const driveMediaCache = new Map<string, CachedMediaEntry>();
+const driveDownloadInFlight = new Map<string, Promise<CachedMediaEntry>>();
+const driveAnalysisMetaCache = new Map<string, CachedDriveTrackAnalysis>();
 
 export function clearDriveMediaCache() {
   driveMediaCache.forEach((entry) => {
@@ -27,19 +42,70 @@ export function clearDriveMediaCache() {
     }
   });
   driveMediaCache.clear();
+  driveDownloadInFlight.clear();
+  driveAnalysisMetaCache.clear();
+}
+
+export function updateDriveMediaCacheEntry(
+  fileId: string,
+  objectUrl: string,
+  isVideo: boolean,
+  durationSec?: number
+) {
+  const normalizedId = fileId.startsWith('drive-') ? fileId.slice(6) : fileId;
+  const prev = driveMediaCache.get(normalizedId);
+  if (prev && prev.objectUrl !== objectUrl && prev.objectUrl.startsWith('blob:')) {
+    URL.revokeObjectURL(prev.objectUrl);
+  }
+  driveMediaCache.set(normalizedId, {
+    objectUrl,
+    durationSec: durationSec ?? prev?.durationSec ?? 180,
+    isVideo,
+  });
+}
+
+export function getCachedDriveTrackAnalysis(
+  fileId: string
+): CachedDriveTrackAnalysis | undefined {
+  const normalizedId = fileId.startsWith('drive-') ? fileId.slice(6) : fileId;
+  return driveAnalysisMetaCache.get(normalizedId);
+}
+
+export function setCachedDriveTrackAnalysis(
+  fileId: string,
+  patch: CachedDriveTrackAnalysis
+) {
+  const normalizedId = fileId.startsWith('drive-') ? fileId.slice(6) : fileId;
+  const prev = driveAnalysisMetaCache.get(normalizedId) || {};
+  driveAnalysisMetaCache.set(normalizedId, {
+    ...prev,
+    ...patch,
+    bpm: prev.bpm || patch.bpm,
+    musicalKey: prev.musicalKey || patch.musicalKey,
+    introStartSec: prev.introStartSec ?? patch.introStartSec,
+    mixInCueSec: prev.mixInCueSec ?? patch.mixInCueSec,
+    outroStartSec: prev.outroStartSec ?? patch.outroStartSec,
+    beatOffsetSec: prev.beatOffsetSec ?? patch.beatOffsetSec,
+    barOffsetSec: prev.barOffsetSec ?? patch.barOffsetSec,
+    coroStartSec: prev.coroStartSec ?? patch.coroStartSec,
+    coroMixOutSec: prev.coroMixOutSec ?? patch.coroMixOutSec,
+    coroDropInSec: prev.coroDropInSec ?? patch.coroDropInSec,
+  });
 }
 
 function escapeDriveQueryValue(val: string): string {
   return val.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
 
-async function parseDriveError(res: Response): Promise<never> {
-  let msg = `Error de Google Drive (${res.status})`;
+async function readDriveErrorDetails(
+  res: Response
+): Promise<{ message: string; reason: string }> {
+  let message = `Error de Google Drive (${res.status})`;
   let reason = '';
   try {
     const json = await res.json();
     if (json?.error?.message) {
-      msg = String(json.error.message);
+      message = String(json.error.message);
     }
     if (Array.isArray(json?.error?.errors) && json.error.errors[0]?.reason) {
       reason = String(json.error.errors[0].reason);
@@ -47,60 +113,140 @@ async function parseDriveError(res: Response): Promise<never> {
   } catch {
     // Ignore JSON parse errors
   }
+  return { message, reason };
+}
 
-  if (res.status === 401) {
+function throwMappedDriveError(status: number, message: string, reason: string): never {
+  if (
+    status === 401 ||
+    reason === 'authError' ||
+    reason === 'invalidCredentials' ||
+    /invalid credentials|invalid_token|unauthorized/i.test(message)
+  ) {
     throw new DriveAuthError(
       'Tu sesión de Google Drive expiró. Pulsa el botón de Google para volver a conectar.',
       401
     );
   }
 
-  if (res.status === 403) {
+  if (status === 403) {
     if (
       reason === 'insufficientPermissions' ||
-      reason === 'authError' ||
+      reason === 'insufficientFilePermissions' ||
       reason === 'accessDenied'
     ) {
-      throw new DriveAuthError(`Permiso denegado en Google Drive: ${msg}`, 403);
+      throw new DriveAuthError(`Permiso denegado en Google Drive: ${message}`, 403);
     }
     if (reason === 'cannotDownloadFile') {
       throw new Error('El propietario de este archivo restringió su descarga en Google Drive.');
     }
+    if (reason === 'cannotDownloadAbuse') {
+      throw new Error(
+        'Google Drive marcó este archivo para verificación y no permitió su descarga directa.'
+      );
+    }
     if (reason === 'downloadQuotaExceeded') {
-      throw new Error('Google Drive alcanzó el límite temporal de descargas para este archivo.');
+      throw new Error(
+        'Google Drive alcanzó el límite temporal de descargas para este archivo.'
+      );
+    }
+    if (
+      reason === 'rateLimitExceeded' ||
+      reason === 'userRateLimitExceeded' ||
+      reason === 'dailyLimitExceeded'
+    ) {
+      throw new Error(
+        'Google Drive está saturado temporalmente. Espera unos segundos e intenta de nuevo.'
+      );
     }
   }
 
-  throw new Error(msg);
+  if (status === 404 || reason === 'notFound') {
+    throw new Error('Este archivo ya no existe o fue movido en tu Google Drive.');
+  }
+
+  if (status === 429) {
+    throw new Error(
+      'Demasiadas solicitudes seguidas a Google Drive. Espera unos segundos e intenta de nuevo.'
+    );
+  }
+
+  throw new Error(message);
+}
+
+async function fetchDriveWithRetry(
+  url: string,
+  token: string,
+  maxRetries = 1
+): Promise<Response> {
+  let attempt = 0;
+  while (true) {
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) return res;
+
+    const retryableStatus = res.status === 429 || res.status === 500 || res.status === 502 || res.status === 503;
+    if (attempt < maxRetries && retryableStatus) {
+      attempt++;
+      await new Promise((r) => window.setTimeout(r, 700 * attempt));
+      continue;
+    }
+
+    if (attempt < maxRetries && res.status === 403) {
+      const cloned = res.clone();
+      const { reason } = await readDriveErrorDetails(cloned);
+      if (reason === 'rateLimitExceeded' || reason === 'userRateLimitExceeded') {
+        attempt++;
+        await new Promise((r) => window.setTimeout(r, 700 * attempt));
+        continue;
+      }
+    }
+
+    return res;
+  }
 }
 
 export async function listDriveFolders(token: string): Promise<DriveFolder[]> {
-  const params = new URLSearchParams({
-    q: "mimeType = 'application/vnd.google-apps.folder' and trashed = false",
-    fields: 'files(id,name,parents)',
-    pageSize: '500',
-    orderBy: 'name',
-    corpora: 'allDrives',
-    includeItemsFromAllDrives: 'true',
-    supportsAllDrives: 'true',
-  });
+  const allFolders: DriveFolder[] = [];
+  let pageToken: string | null = null;
+  let pages = 0;
 
-  const res = await fetch(`${DRIVE_FILES_API}?${params.toString()}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  do {
+    const params = new URLSearchParams({
+      q: "mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+      fields: 'nextPageToken,files(id,name,parents)',
+      pageSize: '500',
+      orderBy: 'name',
+      corpora: 'allDrives',
+      includeItemsFromAllDrives: 'true',
+      supportsAllDrives: 'true',
+    });
+    if (pageToken) {
+      params.set('pageToken', pageToken);
+    }
 
-  if (!res.ok) {
-    await parseDriveError(res);
-  }
+    const res = await fetchDriveWithRetry(`${DRIVE_FILES_API}?${params.toString()}`, token);
+    if (!res.ok) {
+      const { message, reason } = await readDriveErrorDetails(res);
+      throwMappedDriveError(res.status, message, reason);
+    }
 
-  const data = await res.json();
-  return Array.isArray(data.files) ? (data.files as DriveFolder[]) : [];
+    const data = await res.json();
+    if (Array.isArray(data.files)) {
+      allFolders.push(...(data.files as DriveFolder[]));
+    }
+    pageToken = typeof data.nextPageToken === 'string' ? data.nextPageToken : null;
+    pages++;
+  } while (pageToken && pages < 4);
+
+  return allFolders;
 }
 
 export function getDescendantFolderIds(
   rootFolderId: string,
   allFolders: DriveFolder[],
-  maxIds = 25
+  maxIds = 60
 ): string[] {
   const childrenMap = new Map<string, string[]>();
   for (const folder of allFolders) {
@@ -152,13 +298,13 @@ export async function listDriveMusicFiles(
   const { query, folderId, folderIds, pageToken, pageSize = 250 } = options;
 
   const mediaFilter =
-    "(mimeType contains 'audio/' or mimeType contains 'video/' or fileExtension = 'mp3' or fileExtension = 'wav' or fileExtension = 'm4a' or fileExtension = 'ogg' or fileExtension = 'flac' or fileExtension = 'aac' or fileExtension = 'wma' or fileExtension = 'opus' or fileExtension = 'aiff' or fileExtension = 'aif' or fileExtension = 'alac' or fileExtension = 'm4b' or fileExtension = 'mp2' or fileExtension = 'amr' or fileExtension = 'ac3' or fileExtension = 'ape' or fileExtension = 'wv' or fileExtension = 'mp4' or fileExtension = 'mov' or fileExtension = 'webm' or fileExtension = 'mkv' or fileExtension = 'avi' or fileExtension = 'm4v' or fileExtension = 'flv' or fileExtension = '3gp')";
+    "(mimeType contains 'audio/' or mimeType contains 'video/' or mimeType = 'application/ogg' or fileExtension = 'mp3' or fileExtension = 'wav' or fileExtension = 'm4a' or fileExtension = 'm4r' or fileExtension = 'ogg' or fileExtension = 'oga' or fileExtension = 'flac' or fileExtension = 'aac' or fileExtension = 'wma' or fileExtension = 'opus' or fileExtension = 'aiff' or fileExtension = 'aif' or fileExtension = 'alac' or fileExtension = 'm4b' or fileExtension = 'mp2' or fileExtension = 'amr' or fileExtension = 'ac3' or fileExtension = 'ape' or fileExtension = 'wv' or fileExtension = 'caf' or fileExtension = 'mka' or fileExtension = 'mp4' or fileExtension = 'mov' or fileExtension = 'webm' or fileExtension = 'mkv' or fileExtension = 'avi' or fileExtension = 'm4v' or fileExtension = 'flv' or fileExtension = '3gp')";
 
   const clauses = ['trashed = false', mediaFilter];
 
   const targetFolders =
     folderIds && folderIds.length > 0
-      ? folderIds.slice(0, 25)
+      ? folderIds.slice(0, 60)
       : folderId
       ? [folderId]
       : [];
@@ -195,12 +341,10 @@ export async function listDriveMusicFiles(
     params.set('pageToken', pageToken);
   }
 
-  const res = await fetch(`${DRIVE_FILES_API}?${params.toString()}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-
+  const res = await fetchDriveWithRetry(`${DRIVE_FILES_API}?${params.toString()}`, token);
   if (!res.ok) {
-    await parseDriveError(res);
+    const { message, reason } = await readDriveErrorDetails(res);
+    throwMappedDriveError(res.status, message, reason);
   }
 
   const data = await res.json();
@@ -210,21 +354,84 @@ export async function listDriveMusicFiles(
   };
 }
 
-async function probeMediaDuration(objectUrl: string, isVideo: boolean): Promise<number> {
-  return new Promise<number>((resolve) => {
+async function probeMediaPlayabilityAndDuration(
+  objectUrl: string,
+  isVideo: boolean
+): Promise<{ playable: boolean; durationSec: number }> {
+  return new Promise((resolve) => {
     const el = document.createElement(isVideo ? 'video' : 'audio');
     el.preload = 'metadata';
-    const timer = window.setTimeout(() => resolve(180), 2500);
-    el.onloadedmetadata = () => {
+    let finished = false;
+    const cleanup = () => {
+      el.onloadedmetadata = null;
+      el.onerror = null;
+      try {
+        el.removeAttribute('src');
+        el.load();
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+    const finish = (playable: boolean, durationSec: number) => {
+      if (finished) return;
+      finished = true;
       window.clearTimeout(timer);
-      resolve(Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 180);
+      cleanup();
+      resolve({ playable, durationSec });
+    };
+    const timer = window.setTimeout(() => finish(true, 180), 3000);
+    el.onloadedmetadata = () => {
+      const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 180;
+      finish(true, dur);
     };
     el.onerror = () => {
-      window.clearTimeout(timer);
-      resolve(180);
+      finish(false, 180);
     };
     el.src = objectUrl;
   });
+}
+
+async function fetchDriveRawMediaBlob(
+  token: string,
+  fileId: string
+): Promise<Blob> {
+  const baseUrl = `${DRIVE_FILES_API}/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
+  let res = await fetchDriveWithRetry(baseUrl, token);
+
+  // Retry once with acknowledgeAbuse=true ONLY if Drive requires abuse acknowledgement
+  if (!res.ok && res.status === 403) {
+    const cloned = res.clone();
+    const { reason, message } = await readDriveErrorDetails(cloned);
+    if (reason === 'cannotDownloadAbuse' || /abuse/i.test(message)) {
+      res = await fetchDriveWithRetry(`${baseUrl}&acknowledgeAbuse=true`, token);
+    }
+  }
+
+  if (!res.ok) {
+    const { message, reason } = await readDriveErrorDetails(res);
+    throwMappedDriveError(res.status, message, reason);
+  }
+
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html')) {
+    const retryRes = await fetchDriveWithRetry(
+      `${baseUrl}&confirm=t&acknowledgeAbuse=true`,
+      token
+    );
+    if (!retryRes.ok) {
+      const { message, reason } = await readDriveErrorDetails(retryRes);
+      throwMappedDriveError(retryRes.status, message, reason);
+    }
+    const retryType = (retryRes.headers.get('content-type') || '').toLowerCase();
+    if (retryType.includes('text/html')) {
+      throw new Error(
+        'Google Drive devolvió una página de verificación en lugar del audio. Revisa los permisos del archivo.'
+      );
+    }
+    return await retryRes.blob();
+  }
+
+  return await res.blob();
 }
 
 export async function downloadDriveMediaObjectUrl(
@@ -236,28 +443,56 @@ export async function downloadDriveMediaObjectUrl(
     return cached;
   }
 
-  const url = `${DRIVE_FILES_API}/${encodeURIComponent(file.id)}?alt=media&supportsAllDrives=true&acknowledgeAbuse=true`;
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-
-  if (!res.ok) {
-    await parseDriveError(res);
+  const existingPromise = driveDownloadInFlight.get(file.id);
+  if (existingPromise) {
+    return existingPromise;
   }
 
-  const rawBlob = await res.blob();
-  const prepared = await ensurePlayableMediaBlob(rawBlob, file.name, file.mimeType);
+  const task = (async (): Promise<CachedMediaEntry> => {
+    const rawBlob = await fetchDriveRawMediaBlob(token, file.id);
+    const prepared = await ensurePlayableMediaBlob(rawBlob, file.name, file.mimeType);
 
-  const objectUrl = URL.createObjectURL(prepared.blob);
-  const durationSec = await probeMediaDuration(objectUrl, prepared.isVideo);
+    let objectUrl = URL.createObjectURL(prepared.blob);
+    let isVideo = prepared.isVideo;
+    let probe = await probeMediaPlayabilityAndDuration(objectUrl, isVideo);
 
-  const entry: CachedMediaEntry = {
-    objectUrl,
-    durationSec,
-    isVideo: prepared.isVideo,
-  };
-  driveMediaCache.set(file.id, entry);
-  return entry;
+    // If native container probe fails (e.g. ALAC in .m4a, AC3 in .mp4/.mkv, uncommon WAV codec),
+    // automatically recover via PCM converter / WebAudio / FFmpeg server before returning!
+    if (!probe.playable) {
+      const recoveredUrl = await recoverPlayableObjectUrl(objectUrl, file.name);
+      if (objectUrl.startsWith('blob:') && recoveredUrl !== objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+      objectUrl = recoveredUrl;
+      isVideo = false;
+      probe = await probeMediaPlayabilityAndDuration(objectUrl, false);
+      if (!probe.playable) {
+        if (objectUrl.startsWith('blob:')) {
+          URL.revokeObjectURL(objectUrl);
+        }
+        throw new Error(
+          `No se pudo decodificar "${file.name}" desde Google Drive (formato o archivo dañado).`
+        );
+      }
+    }
+
+    const entry: CachedMediaEntry = {
+      objectUrl,
+      durationSec: probe.durationSec,
+      isVideo,
+    };
+    driveMediaCache.set(file.id, entry);
+    return entry;
+  })();
+
+  driveDownloadInFlight.set(file.id, task);
+  try {
+    return await task;
+  } finally {
+    if (driveDownloadInFlight.get(file.id) === task) {
+      driveDownloadInFlight.delete(file.id);
+    }
+  }
 }
 
 export function formatDriveFileSize(sizeStr?: string): string {
