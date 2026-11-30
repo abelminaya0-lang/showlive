@@ -995,153 +995,270 @@ class ShowLiveAudioEngine {
     const ch0 = buffer.getChannelData(0);
     const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : ch0;
 
-    const hopSamples = Math.max(64, Math.round(sr * 0.01)); // ~100 Hz hop
+    // 200 Hz (~5 ms) temporal resolution for crisp sub-BPM lag precision
+    const hopSamples = Math.max(48, Math.round(sr * 0.005));
     const totalDur = buffer.length / sr;
     const hopRate = sr / hopSamples;
-    const minBpm = 68;
-    const maxBpm = 165;
-    const minLag = Math.max(18, Math.floor((60 / maxBpm) * hopRate));
-    const maxLag = Math.min(400, Math.ceil((60 / minBpm) * hopRate));
+    const minBpm = 62;
+    const maxBpm = 172;
+    const minLag = Math.max(30, Math.floor((60 / maxBpm) * hopRate));
+    const maxLag = Math.min(820, Math.ceil((60 / minBpm) * hopRate) * 4 + 4);
 
-    const computeSegmentFlux = (segStartSample: number, segDurSec: number) => {
+    const computeSegmentAutocorr = (segStartSample: number, segDurSec: number) => {
       const analyzeSamples = Math.min(
         Math.max(0, buffer.length - segStartSample),
         Math.round(sr * segDurSec)
       );
       const numFrames = Math.floor(analyzeSamples / hopSamples);
-      if (numFrames < 140) return null;
+      if (numFrames < 320) return null;
 
-      const lpAlpha = Math.min(0.95, Math.max(0.01, (2 * Math.PI * 155) / sr));
-      let lpState = 0;
+      // 3-band separation: Sub-Kick (<125 Hz), Mid Percussion/Snare (125-950 Hz), High Transient (>950 Hz)
+      const alphaLow = Math.min(0.95, Math.max(0.01, (2 * Math.PI * 125) / sr));
+      const alphaMid = Math.min(0.95, Math.max(0.02, (2 * Math.PI * 950) / sr));
+      let lpLow = 0;
+      let lpMid = 0;
+
       const lowEnv = new Float32Array(numFrames);
-      const fullEnv = new Float32Array(numFrames);
+      const midEnv = new Float32Array(numFrames);
+      const highEnv = new Float32Array(numFrames);
 
       for (let f = 0; f < numFrames; f++) {
         const base = segStartSample + f * hopSamples;
         let sumLow = 0;
-        let sumFull = 0;
+        let sumMid = 0;
+        let sumHigh = 0;
         for (let i = 0; i < hopSamples; i++) {
           const s = 0.5 * (ch0[base + i] + ch1[base + i]);
-          lpState += lpAlpha * (s - lpState);
-          sumLow += lpState * lpState;
-          sumFull += s * s;
+          lpLow += alphaLow * (s - lpLow);
+          lpMid += alphaMid * (s - lpMid);
+          const midSig = lpMid - lpLow;
+          const highSig = s - lpMid;
+          sumLow += lpLow * lpLow;
+          sumMid += midSig * midSig;
+          sumHigh += highSig * highSig;
         }
-        lowEnv[f] = Math.sqrt(sumLow / hopSamples);
-        fullEnv[f] = Math.sqrt(sumFull / hopSamples);
+        // Logarithmic compression prevents loud chorus sections from drowning percussive transients
+        lowEnv[f] = Math.log1p(14 * Math.sqrt(sumLow / hopSamples));
+        midEnv[f] = Math.log1p(14 * Math.sqrt(sumMid / hopSamples));
+        highEnv[f] = Math.log1p(14 * Math.sqrt(sumHigh / hopSamples));
       }
 
-      const flux = new Float32Array(numFrames);
-      const lowFlux = new Float32Array(numFrames);
+      const rawFlux = new Float32Array(numFrames);
+      const rawKick = new Float32Array(numFrames);
       for (let f = 1; f < numFrames; f++) {
         const dLow = Math.max(0, lowEnv[f] - lowEnv[f - 1]);
-        const dFull = Math.max(0, fullEnv[f] - fullEnv[f - 1]);
-        lowFlux[f] = dLow;
-        flux[f] = dLow * 0.74 + dFull * 0.26;
+        const dMid = Math.max(0, midEnv[f] - midEnv[f - 1]);
+        const dHigh = Math.max(0, highEnv[f] - highEnv[f - 1]);
+        rawKick[f] = dLow;
+        rawFlux[f] = dLow * 0.56 + dMid * 0.30 + dHigh * 0.14;
       }
-      return { flux, lowFlux, numFrames };
+
+      // Adaptive local baseline subtraction (~140 ms window) isolates true drum attacks
+      const winHalf = Math.max(6, Math.round(0.07 * hopRate));
+      const flux = new Float32Array(numFrames);
+      const kick = new Float32Array(numFrames);
+      let fluxSum = 0;
+      let kickSum = 0;
+      let fluxSq = 0;
+      for (let f = 0; f < numFrames; f++) {
+        const a = Math.max(0, f - winHalf);
+        const b = Math.min(numFrames - 1, f + winHalf);
+        let locF = 0;
+        let locK = 0;
+        const cnt = b - a + 1;
+        for (let k = a; k <= b; k++) {
+          locF += rawFlux[k];
+          locK += rawKick[k];
+        }
+        const fVal = Math.max(0, rawFlux[f] - (locF / cnt) * 1.12);
+        const kVal = Math.max(0, rawKick[f] - (locK / cnt) * 1.12);
+        flux[f] = fVal;
+        kick[f] = kVal;
+        fluxSum += fVal;
+        kickSum += kVal;
+        fluxSq += fVal * fVal;
+      }
+
+      // Skip silent or non-percussive segments
+      const fluxStd = Math.sqrt(Math.max(0, fluxSq / numFrames - (fluxSum / numFrames) ** 2));
+      if (fluxStd < 1e-4) return null;
+
+      // Zero-mean center & variance-normalize to remove DC bias toward faster BPMs
+      const fMean = fluxSum / numFrames;
+      const kMean = kickSum / numFrames;
+      let kSq = 0;
+      for (let f = 0; f < numFrames; f++) {
+        flux[f] = (flux[f] - fMean) / fluxStd;
+        const kc = kick[f] - kMean;
+        kick[f] = kc;
+        kSq += kc * kc;
+      }
+      const kStd = Math.sqrt(kSq / numFrames) || 1;
+      for (let f = 0; f < numFrames; f++) {
+        kick[f] /= kStd;
+      }
+
+      const segMaxLag = Math.min(numFrames - 20, maxLag);
+      const acFlux = new Float64Array(segMaxLag + 2);
+      const acKick = new Float64Array(segMaxLag + 2);
+      for (let lag = minLag; lag <= segMaxLag; lag++) {
+        const limit = numFrames - lag;
+        let sumF = 0;
+        let sumK = 0;
+        for (let i = 0; i < limit; i++) {
+          sumF += flux[i] * flux[i + lag];
+          sumK += kick[i] * kick[i + lag];
+        }
+        acFlux[lag] = sumF / limit;
+        acKick[lag] = sumK / limit;
+      }
+
+      return { acFlux, acKick, segMaxLag, weight: Math.min(2, fluxStd * 20 + 0.5) };
     };
 
     const segments: Array<{ start: number; dur: number }> = [];
-    if (totalDur > 68) {
-      segments.push({ start: Math.max(startSample, Math.round(buffer.length * 0.18)), dur: 28 });
-      segments.push({ start: Math.round(buffer.length * 0.52), dur: 28 });
-    } else if (totalDur > 36) {
-      segments.push({ start: Math.max(startSample, Math.round(buffer.length * 0.16)), dur: 32 });
+    if (totalDur > 90) {
+      segments.push({ start: Math.max(startSample, Math.round(buffer.length * 0.15)), dur: 24 });
+      segments.push({ start: Math.round(buffer.length * 0.36), dur: 24 });
+      segments.push({ start: Math.round(buffer.length * 0.56), dur: 24 });
+      segments.push({ start: Math.round(buffer.length * 0.74), dur: 22 });
+    } else if (totalDur > 48) {
+      segments.push({ start: Math.max(startSample, Math.round(buffer.length * 0.16)), dur: 24 });
+      segments.push({ start: Math.round(buffer.length * 0.52), dur: 24 });
     } else {
-      segments.push({ start: Math.max(0, Math.min(startSample, Math.max(0, buffer.length - Math.round(sr * 12)))), dur: 32 });
+      segments.push({
+        start: Math.max(0, Math.min(startSample, Math.max(0, buffer.length - Math.round(sr * 12)))),
+        dur: Math.min(32, Math.max(8, totalDur)),
+      });
     }
 
-    const combinedScores = new Float64Array(maxLag + 2);
-    const kickScores = new Float64Array(maxLag + 2);
-    let validSegs = 0;
+    const segResults = segments
+      .map((s) => computeSegmentAutocorr(s.start, s.dur))
+      .filter((r): r is NonNullable<typeof r> => r !== null);
 
-    for (const seg of segments) {
-      const parsed = computeSegmentFlux(seg.start, seg.dur);
-      if (!parsed) continue;
-      validSegs++;
-      const { flux, lowFlux, numFrames } = parsed;
-      const segMaxLag = Math.min(numFrames - 10, maxLag);
+    if (segResults.length === 0) return 100;
 
-      for (let lag = minLag; lag <= segMaxLag; lag++) {
-        let ac = 0;
-        let kac = 0;
-        const limit = numFrames - lag;
-        for (let i = 0; i < limit; i++) {
-          ac += flux[i] * flux[i + lag];
-          kac += lowFlux[i] * lowFlux[i + lag];
-        }
-        const lag2 = lag * 2;
-        if (lag2 < numFrames) {
-          let ac2 = 0;
-          const lim2 = numFrames - lag2;
-          for (let i = 0; i < lim2; i++) {
-            ac2 += flux[i] * flux[i + lag2];
-          }
-          ac += ac2 * 0.62;
-        }
-        const lag4 = lag * 4;
-        if (lag4 < numFrames) {
-          let ac4 = 0;
-          const lim4 = numFrames - lag4;
-          for (let i = 0; i < lim4; i++) {
-            ac4 += flux[i] * flux[i + lag4];
-          }
-          ac += ac4 * 0.45;
-        }
+    const sampleLinear = (arr: Float64Array, maxIdx: number, floatLag: number): number => {
+      if (floatLag < minLag || floatLag >= maxIdx - 1) return 0;
+      const lo = Math.floor(floatLag);
+      const frac = floatLag - lo;
+      return arr[lo] * (1 - frac) + arr[lo + 1] * frac;
+    };
 
-        const bpm = (60 * hopRate) / lag;
-        const prior = bpm >= 80 && bpm <= 138 ? 1.16 : 0.96;
-        combinedScores[lag] += (ac / Math.max(1, limit)) * prior;
-        kickScores[lag] += kac / Math.max(1, limit);
+    const scoreCandidateBpm = (bpm: number): { total: number; kick: number; consistency: number } => {
+      const lagT = (60 * hopRate) / bpm;
+      const segScores: number[] = [];
+      let wSum = 0;
+      let combSum = 0;
+      let kickSum = 0;
+
+      for (const seg of segResults) {
+        const c1 = sampleLinear(seg.acFlux, seg.segMaxLag, lagT);
+        const c2 = sampleLinear(seg.acFlux, seg.segMaxLag, lagT * 2);
+        const c3 = sampleLinear(seg.acFlux, seg.segMaxLag, lagT * 3);
+        const c4 = sampleLinear(seg.acFlux, seg.segMaxLag, lagT * 4);
+        const k1 = sampleLinear(seg.acKick, seg.segMaxLag, lagT);
+        const k2 = sampleLinear(seg.acKick, seg.segMaxLag, lagT * 2);
+        const segComb = c1 * 1.0 + c2 * 0.75 + c3 * 0.45 + c4 * 0.55;
+        const segKick = k1 * 0.65 + k2 * 0.35;
+        segScores.push(segComb);
+        combSum += segComb * seg.weight;
+        kickSum += segKick * seg.weight;
+        wSum += seg.weight;
+      }
+
+      // Reward BPMs that agree consistently across all segments (median-robust)
+      segScores.sort((a, b) => a - b);
+      const medianSeg = segScores[Math.floor(segScores.length / 2)] || 0;
+      const meanComb = combSum / Math.max(1e-6, wSum);
+      const meanKick = kickSum / Math.max(1e-6, wSum);
+      const prior =
+        bpm >= 84 && bpm <= 138 ? 1.08 : bpm >= 72 && bpm <= 150 ? 1.0 : 0.91;
+
+      return {
+        total: (meanComb * 0.62 + medianSeg * 0.38) * prior,
+        kick: meanKick,
+        consistency: medianSeg,
+      };
+    };
+
+    // Coarse 0.5 BPM tempogram scan
+    let coarseBestBpm = 100;
+    let coarseBestTotal = -Infinity;
+    for (let bpm = 65; bpm <= 168; bpm += 0.5) {
+      const sc = scoreCandidateBpm(bpm);
+      if (sc.total > coarseBestTotal) {
+        coarseBestTotal = sc.total;
+        coarseBestBpm = bpm;
       }
     }
 
-    if (validSegs === 0) return 100;
+    // Disambiguate octave & 3:2 polyrhythm relatives (e.g. 95 vs 142.5 or 80 vs 160)
+    const harmonicRelatives = [
+      coarseBestBpm,
+      coarseBestBpm * 0.5,
+      coarseBestBpm * 2,
+      (coarseBestBpm * 2) / 3,
+      (coarseBestBpm * 3) / 2,
+    ].filter((b) => b >= 66 && b <= 166);
 
-    let bestLag = minLag;
-    let bestScore = -1;
-    for (let lag = minLag; lag <= maxLag; lag++) {
-      if (combinedScores[lag] > bestScore) {
-        bestScore = combinedScores[lag];
-        bestLag = lag;
+    let chosenBpm = coarseBestBpm;
+    const baseMetrics = scoreCandidateBpm(coarseBestBpm);
+    for (const rel of harmonicRelatives) {
+      if (Math.abs(rel - coarseBestBpm) < 2) continue;
+      const relMetrics = scoreCandidateBpm(rel);
+      // Prefer half-time if candidate > 136 BPM and true sub-kick hits primarily every 2 beats
+      if (
+        rel < coarseBestBpm * 0.6 &&
+        coarseBestBpm > 136 &&
+        rel >= 68 &&
+        relMetrics.kick > baseMetrics.kick * 1.12 &&
+        relMetrics.total > baseMetrics.total * 0.78
+      ) {
+        chosenBpm = rel;
+        break;
+      }
+      // Prefer double-time if candidate < 76 BPM and natural beat zone (80..150) matches kicks evenly
+      if (
+        rel > coarseBestBpm * 1.8 &&
+        coarseBestBpm < 76 &&
+        rel <= 150 &&
+        relMetrics.kick >= baseMetrics.kick * 0.92 &&
+        relMetrics.total >= baseMetrics.total * 0.88
+      ) {
+        chosenBpm = rel;
+        break;
+      }
+      // Guard against 3:2 syncopated artifacts (e.g. reggaeton/salsa 95 BPM vs 142.5 BPM)
+      if (
+        Math.abs(rel - coarseBestBpm * (2 / 3)) < 1.5 &&
+        rel >= 82 &&
+        rel <= 118 &&
+        relMetrics.kick > baseMetrics.kick * 1.08 &&
+        relMetrics.total > baseMetrics.total * 0.85
+      ) {
+        chosenBpm = rel;
+        break;
       }
     }
 
-    // Half/double-time octave disambiguation using sub-bass kick periodicity
-    const doubleLag = bestLag * 2;
-    if (doubleLag <= maxLag) {
-      const doubleBpm = (60 * hopRate) / doubleLag;
-      if (doubleBpm >= 72 && doubleBpm <= 136 && kickScores[doubleLag] > kickScores[bestLag] * 0.92 && combinedScores[doubleLag] > bestScore * 0.8) {
-        bestLag = doubleLag;
-        bestScore = combinedScores[doubleLag];
-      }
-    }
-    const halfLag = Math.round(bestLag / 2);
-    if (halfLag >= minLag && (60 * hopRate) / bestLag < 74) {
-      const halfBpm = (60 * hopRate) / halfLag;
-      if (halfBpm >= 115 && halfBpm <= 148 && kickScores[halfLag] > kickScores[bestLag] * 0.96 && combinedScores[halfLag] > bestScore * 0.82) {
-        bestLag = halfLag;
+    // Fine 0.05 BPM search around winning tempo
+    let fineBestBpm = chosenBpm;
+    let fineBestScore = -Infinity;
+    const scanLow = Math.max(62, chosenBpm - 1.5);
+    const scanHigh = Math.min(170, chosenBpm + 1.5);
+    for (let bpm = scanLow; bpm <= scanHigh; bpm += 0.05) {
+      const sc = scoreCandidateBpm(bpm).total;
+      if (sc > fineBestScore) {
+        fineBestScore = sc;
+        fineBestBpm = bpm;
       }
     }
 
-    // Parabolic sub-sample peak refinement for 0.1 BPM accuracy
-    let refinedLag = bestLag;
-    if (bestLag > minLag && bestLag < maxLag) {
-      const y1 = combinedScores[bestLag - 1];
-      const y2 = combinedScores[bestLag];
-      const y3 = combinedScores[bestLag + 1];
-      const denom = 2 * (y1 - 2 * y2 + y3);
-      if (Math.abs(denom) > 1e-12) {
-        const delta = Math.max(-0.5, Math.min(0.5, (y1 - y3) / denom));
-        refinedLag = bestLag + delta;
-      }
-    }
-
-    const rawBpm = (60 * hopRate) / Math.max(1, refinedLag);
-    const snapped = Math.round(rawBpm * 10) / 10;
-    const nearestInt = Math.round(snapped);
-    const finalBpm = Math.abs(snapped - nearestInt) < 0.22 ? nearestInt : snapped;
-    return Math.max(68, Math.min(168, finalBpm));
+    const nearestInt = Math.round(fineBestBpm);
+    const snapped = Math.round(fineBestBpm * 10) / 10;
+    const finalBpm = Math.abs(fineBestBpm - nearestInt) <= 0.28 ? nearestInt : snapped;
+    return Math.max(64, Math.min(168, finalBpm));
   }
 
   /**

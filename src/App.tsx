@@ -57,6 +57,7 @@ import {
   computeTempoSync,
   extractBpmFromTrackName,
   extractChorusFromLyrics,
+  hasExplicitBpmTag,
   pickNextAutoDjCandidate,
 } from './utils/bpmUtils';
 
@@ -1026,9 +1027,16 @@ export default function App() {
         ) {
           const analysis = await audioEngine.analyzeAudioUrl(mediaUrl);
           if (analysis) {
+            const explicitNameBpm = hasExplicitBpmTag(ready.name)
+              ? extractBpmFromTrackName(ready.name) ?? ready.bpm
+              : null;
+            const calibratedBpm =
+              ready.sourceType === 'demo'
+                ? ready.bpm || analysis.detectedBpm
+                : explicitNameBpm || analysis.detectedBpm || ready.bpm;
             const enriched: TrackItem = {
               ...ready,
-              bpm: ready.bpm || analysis.detectedBpm,
+              bpm: calibratedBpm,
               musicalKey: ready.musicalKey || analysis.detectedKey,
               introStartSec: ready.introStartSec ?? analysis.introStartSec,
               outroStartSec: ready.outroStartSec ?? analysis.outroStartSec,
@@ -1057,12 +1065,16 @@ export default function App() {
           token,
           entry.driveFile
         );
-        const parsedBpm = extractBpmFromTrackName(entry.driveFile.name);
+        const parsedBpm = hasExplicitBpmTag(entry.driveFile.name)
+          ? extractBpmFromTrackName(entry.driveFile.name)
+          : null;
         const cachedMeta = getCachedDriveTrackAnalysis(entry.driveFile.id);
         const analysis = await audioEngine.analyzeAudioUrl(objectUrl);
+        const calibratedBpm =
+          parsedBpm ?? analysis?.detectedBpm ?? cachedMeta?.bpm ?? undefined;
         if (analysis) {
           setCachedDriveTrackAnalysis(entry.driveFile.id, {
-            bpm: parsedBpm ?? analysis.detectedBpm,
+            bpm: calibratedBpm ?? analysis.detectedBpm,
             musicalKey: analysis.detectedKey,
             introStartSec: analysis.introStartSec,
             outroStartSec: analysis.outroStartSec,
@@ -1077,7 +1089,7 @@ export default function App() {
         return {
           id: `drive-${entry.driveFile.id}`,
           name: entry.driveFile.name,
-          bpm: parsedBpm ?? cachedMeta?.bpm ?? analysis?.detectedBpm ?? undefined,
+          bpm: calibratedBpm,
           musicalKey: cachedMeta?.musicalKey ?? analysis?.detectedKey,
           durationSec,
           sourceType: 'file',
@@ -1292,11 +1304,23 @@ export default function App() {
     ) => {
       setDeck(deckId, (prev) => {
         if (!prev.track || prev.track.id !== analysis.trackId) return prev;
+        const explicitBpm = hasExplicitBpmTag(prev.track.name)
+          ? extractBpmFromTrackName(prev.track.name)
+          : null;
+        const nextBpm =
+          prev.track.sourceType === 'demo'
+            ? prev.track.bpm || analysis.detectedBpm
+            : explicitBpm || analysis.detectedBpm || prev.track.bpm;
+        const rate = prev.playbackRate ?? 1;
         return {
           ...prev,
+          syncedBpm:
+            Math.abs(rate - 1) <= 0.004 || !nextBpm
+              ? null
+              : Math.round(nextBpm * rate * 10) / 10,
           track: {
             ...prev.track,
-            bpm: prev.track.bpm || analysis.detectedBpm,
+            bpm: nextBpm,
             musicalKey: prev.track.musicalKey || analysis.detectedKey,
             introStartSec: prev.track.introStartSec ?? analysis.introStartSec,
             outroStartSec: prev.track.outroStartSec ?? analysis.outroStartSec,
@@ -1310,27 +1334,43 @@ export default function App() {
         };
       });
       setTracks((prev) =>
-        prev.map((t) =>
-          t.id === analysis.trackId
-            ? {
-                ...t,
-                bpm: t.bpm || analysis.detectedBpm,
-                musicalKey: t.musicalKey || analysis.detectedKey,
-                introStartSec: t.introStartSec ?? analysis.introStartSec,
-                outroStartSec: t.outroStartSec ?? analysis.outroStartSec,
-                beatOffsetSec: t.beatOffsetSec ?? analysis.beatOffsetSec,
-                barOffsetSec: t.barOffsetSec ?? analysis.barOffsetSec,
-                coroStartSec: t.coroStartSec ?? analysis.coroStartSec,
-                coroMixOutSec: t.coroMixOutSec ?? analysis.coroMixOutSec,
-                coroDropInSec: t.coroDropInSec ?? analysis.coroDropInSec,
-                mixInCueSec: t.mixInCueSec ?? analysis.mixInCueSec,
-              }
-            : t
-        )
+        prev.map((t) => {
+          if (t.id !== analysis.trackId) return t;
+          const explicitBpm = hasExplicitBpmTag(t.name)
+            ? extractBpmFromTrackName(t.name)
+            : null;
+          const nextBpm =
+            t.sourceType === 'demo'
+              ? t.bpm || analysis.detectedBpm
+              : explicitBpm || analysis.detectedBpm || t.bpm;
+          return {
+            ...t,
+            bpm: nextBpm,
+            musicalKey: t.musicalKey || analysis.detectedKey,
+            introStartSec: t.introStartSec ?? analysis.introStartSec,
+            outroStartSec: t.outroStartSec ?? analysis.outroStartSec,
+            beatOffsetSec: t.beatOffsetSec ?? analysis.beatOffsetSec,
+            barOffsetSec: t.barOffsetSec ?? analysis.barOffsetSec,
+            coroStartSec: t.coroStartSec ?? analysis.coroStartSec,
+            coroMixOutSec: t.coroMixOutSec ?? analysis.coroMixOutSec,
+            coroDropInSec: t.coroDropInSec ?? analysis.coroDropInSec,
+            mixInCueSec: t.mixInCueSec ?? analysis.mixInCueSec,
+          };
+        })
       );
       if (analysis.trackId.startsWith('drive-')) {
+        const matchedDeck =
+          deckARef.current.track?.id === analysis.trackId
+            ? deckARef.current.track
+            : deckBRef.current.track?.id === analysis.trackId
+            ? deckBRef.current.track
+            : null;
+        const explicitBpm =
+          matchedDeck && hasExplicitBpmTag(matchedDeck.name)
+            ? extractBpmFromTrackName(matchedDeck.name)
+            : null;
         setCachedDriveTrackAnalysis(analysis.trackId, {
-          bpm: analysis.detectedBpm,
+          bpm: explicitBpm || analysis.detectedBpm,
           musicalKey: analysis.detectedKey,
           introStartSec: analysis.introStartSec,
           outroStartSec: analysis.outroStartSec,
@@ -1496,9 +1536,12 @@ export default function App() {
         ) {
           const analysis = await audioEngine.analyzeAudioUrl(inUrl);
           if (analysis) {
+            const explicitInBpm = hasExplicitBpmTag(incomingTrack.name)
+              ? extractBpmFromTrackName(incomingTrack.name)
+              : null;
             incomingTrack = {
               ...incomingTrack,
-              bpm: incomingTrack.bpm || analysis.detectedBpm,
+              bpm: explicitInBpm || analysis.detectedBpm || incomingTrack.bpm,
               musicalKey: incomingTrack.musicalKey || analysis.detectedKey,
               introStartSec: incomingTrack.introStartSec ?? analysis.introStartSec,
               outroStartSec: incomingTrack.outroStartSec ?? analysis.outroStartSec,
@@ -1698,9 +1741,10 @@ export default function App() {
           incomingTrack?.introStartSec ??
           startInAtSec;
 
-        // Coupled Master-Tempo Bridge: ride both decks TOGETHER from outgoing BPM -> incoming BPM
+        // Coupled Master-Tempo Bridge: ride both decks TOGETHER from outgoing BPM -> incoming track's natural BPM (1.0x)
         const startEffBpm = effFromBpm;
-        const endEffBpm = sync.compatible ? sync.effectiveIncomingBpm : effFromBpm;
+        const endEffBpm =
+          sync.effectiveIncomingBpm > 40 ? sync.effectiveIncomingBpm : effFromBpm;
         const avgMixBpm = 0.5 * (startEffBpm + endEffBpm);
         const meanBarMs = (240 / Math.max(55, avgMixBpm)) * 1000;
 
@@ -1748,21 +1792,22 @@ export default function App() {
           const smoothT = t * t * (3 - 2 * t);
           const xf = startXf + (targetSide - startXf) * smoothT;
 
-          // Coupled Master-Tempo Bridge (t = 0.20..0.82): both tracks glide TOGETHER to Song B's BPM!
+          // Coupled Master-Tempo Bridge (t = 0.26..0.84):
+          // Bar 1 stays locked strictly at Song A's BPM; Bars 2-3 ride both decks TOGETHER -> Song B's exact natural BPM (1.0000x)
           let tempoRamp = 0;
-          if (t >= 0.82) {
+          if (t >= 0.84) {
             tempoRamp = 1;
-          } else if (t > 0.2) {
-            const tr = (t - 0.2) / 0.62;
+          } else if (t > 0.26) {
+            const tr = (t - 0.26) / 0.58;
             tempoRamp = tr * tr * (3 - 2 * tr);
           }
           const masterBpm = startEffBpm + (endEffBpm - startEffBpm) * tempoRamp;
           const baseFromRate = (masterBpm / Math.max(40, startEffBpm)) * fromStartRate;
           const baseToRate = sync.compatible
-            ? masterBpm / Math.max(40, sync.effectiveIncomingBpm)
-            : sync.ratio;
+            ? masterBpm / Math.max(40, endEffBpm)
+            : sync.ratio + (1 - sync.ratio) * tempoRamp;
 
-          // Two-Stage PI-Controlled Continuous PLL Phase Tracker (locks beats < 5ms across bars)
+          // Two-Stage PI-Controlled Continuous PLL Phase Tracker (locks beats < 5ms, settles smoothly back to 1.0 before mix ends)
           if (
             activeFromEl &&
             activeToEl &&
@@ -1782,7 +1827,7 @@ export default function App() {
               // Stage-1 fast downbeat snap killing HTMLMediaElement startup offset
               const snapTrim = Math.max(0.92, Math.min(1.08, 1 + errBeats * 0.65));
               pllTrim = snapTrim;
-            } else if (elapsedMs >= 240 && t < 0.88) {
+            } else if (elapsedMs >= 240 && t < 0.80) {
               // Stage-2 smooth Proportional-Integral continuous tracking
               pllIntegral = Math.max(-0.25, Math.min(0.25, pllIntegral + errBeats * dtSec));
               const desiredTrim = Math.max(
@@ -1790,12 +1835,18 @@ export default function App() {
                 Math.min(1.028, 1 + errBeats * 0.45 + pllIntegral * 0.18)
               );
               pllTrim = pllTrim * 0.72 + desiredTrim * 0.28;
+            } else if (t < 0.90) {
+              pllIntegral *= 0.7;
+              pllTrim = pllTrim * 0.68 + 0.32;
             } else {
-              pllIntegral *= 0.85;
-              pllTrim = pllTrim * 0.75 + 0.25;
+              pllIntegral = 0;
+              pllTrim = 1;
             }
-          } else if (t >= 0.88) {
-            pllTrim = pllTrim * 0.75 + 0.25;
+          } else if (t >= 0.90) {
+            pllIntegral = 0;
+            pllTrim = 1;
+          } else if (t >= 0.80) {
+            pllTrim = pllTrim * 0.68 + 0.32;
           }
 
           audioEngine.setDeckPlaybackRate(fromDeckId, baseFromRate, true);
@@ -1919,42 +1970,15 @@ export default function App() {
 
             autoTransitionDeckRef.current = null;
 
-            // Incoming track has ALREADY smoothly arrived at its natural BPM (1.0000) via the coupled bridge!
-            if (Math.abs(baseToRate - 1) > 0.005) {
-              let gStep = 0;
-              const gSteps = 24;
-              autoDjGlideTimerRef.current = window.setInterval(() => {
-                gStep++;
-                const gt = gStep / gSteps;
-                const nextRate = baseToRate + (1 - baseToRate) * gt;
-                audioEngine.setDeckPlaybackRate(toDeckId, nextRate, true);
-                setDeck(toDeckId, (prev) => ({
-                  ...prev,
-                  playbackRate: Number(nextRate.toFixed(4)),
-                  syncedBpm:
-                    gt >= 1 || !prev.track?.bpm
-                      ? null
-                      : Math.round(prev.track.bpm * nextRate * 10) / 10,
-                }));
-                if (gStep >= gSteps) {
-                  if (autoDjGlideTimerRef.current) {
-                    window.clearInterval(autoDjGlideTimerRef.current);
-                    autoDjGlideTimerRef.current = null;
-                  }
-                  audioEngine.setDeckAutoControlled(toDeckId, false);
-                  setAutoDjPhase(mixerRef.current.autoMixEnabled ? 'standby' : 'idle');
-                }
-              }, 70);
-            } else {
-              audioEngine.setDeckAutoControlled(toDeckId, false);
-              setDeck(toDeckId, (prev) => ({
-                ...prev,
-                playbackRate: 1,
-                syncedBpm: null,
-              }));
-              audioEngine.setDeckPlaybackRate(toDeckId, 1, true);
-              setAutoDjPhase(mixerRef.current.autoMixEnabled ? 'standby' : 'idle');
-            }
+            // Lock incoming track cleanly at its natural BPM (1.0000x)
+            audioEngine.setDeckAutoControlled(toDeckId, false);
+            setDeck(toDeckId, (prev) => ({
+              ...prev,
+              playbackRate: 1,
+              syncedBpm: null,
+            }));
+            audioEngine.setDeckPlaybackRate(toDeckId, 1, true);
+            setAutoDjPhase(mixerRef.current.autoMixEnabled ? 'standby' : 'idle');
 
             // Pre-load & analyze next compatible track from the designated folder onto idle deck
             if (mixerRef.current.autoMixEnabled && incomingTrack) {
@@ -2093,6 +2117,112 @@ export default function App() {
   const handleChangePitch = (deckId: DeckId, pitchSemitones: number) => {
     audioEngine.resume();
     setDeck(deckId, (prev) => ({ ...prev, pitchSemitones }));
+  };
+
+  const handleChangePlaybackRate = (deckId: DeckId, rawRate: number) => {
+    if (autoDjGlideTimerRef.current) {
+      window.clearInterval(autoDjGlideTimerRef.current);
+      autoDjGlideTimerRef.current = null;
+    }
+    audioEngine.resume();
+    audioEngine.setDeckAutoControlled(deckId, false);
+    const clamped = Math.max(0.78, Math.min(1.25, rawRate));
+    const finalRate = Math.abs(clamped - 1) <= 0.002 ? 1 : Number(clamped.toFixed(4));
+    audioEngine.setDeckPlaybackRate(deckId, finalRate, true);
+    setDeck(deckId, (prev) => {
+      const bpm = prev.track?.bpm;
+      return {
+        ...prev,
+        playbackRate: finalRate,
+        syncedBpm:
+          finalRate === 1 || !bpm ? null : Math.round(bpm * finalRate * 10) / 10,
+      };
+    });
+  };
+
+  const handleSyncDeckBpm = (deckId: DeckId) => {
+    if (autoDjGlideTimerRef.current) {
+      window.clearInterval(autoDjGlideTimerRef.current);
+      autoDjGlideTimerRef.current = null;
+    }
+    audioEngine.resume();
+    audioEngine.setDeckAutoControlled(deckId, false);
+
+    const otherDeckId: DeckId = deckId === 'A' ? 'B' : 'A';
+    const thisDeck = deckId === 'A' ? deckARef.current : deckBRef.current;
+    const otherDeck = otherDeckId === 'A' ? deckARef.current : deckBRef.current;
+    const curRate = thisDeck.playbackRate ?? 1;
+
+    // Second tap when already synced/pitched -> glide smoothly back to incoming song's natural BPM (1.0x)
+    if (Math.abs(curRate - 1) > 0.004) {
+      const targetNaturalBpm = thisDeck.track?.bpm
+        ? Math.round(thisDeck.track.bpm)
+        : null;
+      if (!thisDeck.isPlaying) {
+        audioEngine.setDeckPlaybackRate(deckId, 1, true);
+        setDeck(deckId, (prev) => ({ ...prev, playbackRate: 1, syncedBpm: null }));
+        showToast(
+          targetNaturalBpm
+            ? `Deck ${deckId}: bloqueado al BPM natural (${targetNaturalBpm} BPM)`
+            : `Deck ${deckId}: Pitch 0% (BPM original)`
+        );
+        return;
+      }
+      const startRate = curRate;
+      let step = 0;
+      const steps = 20;
+      autoDjGlideTimerRef.current = window.setInterval(() => {
+        step++;
+        const p = step / steps;
+        const ease = p * p * (3 - 2 * p);
+        const nextRate = step >= steps ? 1 : Number((startRate + (1 - startRate) * ease).toFixed(4));
+        audioEngine.setDeckPlaybackRate(deckId, nextRate, true);
+        setDeck(deckId, (prev) => ({
+          ...prev,
+          playbackRate: nextRate,
+          syncedBpm:
+            nextRate === 1 || !prev.track?.bpm
+              ? null
+              : Math.round(prev.track.bpm * nextRate * 10) / 10,
+        }));
+        if (step >= steps && autoDjGlideTimerRef.current) {
+          window.clearInterval(autoDjGlideTimerRef.current);
+          autoDjGlideTimerRef.current = null;
+        }
+      }, 45);
+      showToast(
+        targetNaturalBpm
+          ? `Deck ${deckId}: regresando suave a ${targetNaturalBpm} BPM`
+          : `Deck ${deckId}: regresando al BPM original`
+      );
+      return;
+    }
+
+    const thisBpm =
+      thisDeck.track?.bpm ??
+      (thisDeck.track?.name && hasExplicitBpmTag(thisDeck.track.name)
+        ? extractBpmFromTrackName(thisDeck.track.name)
+        : null);
+    const otherBaseBpm =
+      otherDeck.track?.bpm ??
+      (otherDeck.track?.name && hasExplicitBpmTag(otherDeck.track.name)
+        ? extractBpmFromTrackName(otherDeck.track.name)
+        : null);
+    const otherEffBpm = otherBaseBpm ? otherBaseBpm * (otherDeck.playbackRate ?? 1) : null;
+
+    if (!thisBpm || !otherEffBpm) {
+      showToast('Carga dos canciones con BPM analizado para igualar con SYNC');
+      return;
+    }
+
+    const sync = computeTempoSync(otherEffBpm, thisBpm);
+    audioEngine.setDeckPlaybackRate(deckId, sync.ratio, true);
+    setDeck(deckId, (prev) => ({
+      ...prev,
+      playbackRate: sync.ratio,
+      syncedBpm: Math.abs(sync.ratio - 1) <= 0.004 ? null : sync.targetBpm,
+    }));
+    showToast(`Deck ${deckId} SYNC → ${sync.label}`);
   };
 
   const handleChangeSource = (deckId: DeckId, source: DeckSource) => {
@@ -2951,7 +3081,9 @@ export default function App() {
       const { objectUrl, durationSec, isVideo } = await downloadDriveMediaObjectUrl(token, file);
       if (loadSeq !== driveDeckLoadSeqRef.current[deckId]) return;
 
-      const parsedBpm = extractBpmFromTrackName(file.name);
+      const parsedBpm = hasExplicitBpmTag(file.name)
+        ? extractBpmFromTrackName(file.name)
+        : null;
       const cachedMeta = getCachedDriveTrackAnalysis(file.id);
       const track: TrackItem = {
         id: `drive-${file.id}`,
@@ -3508,6 +3640,8 @@ export default function App() {
               onTimeUpdate={(t, d) => handleTimeUpdate('A', t, d)}
               onEnded={() => handleEnded('A')}
               onChangePitch={(s) => handleChangePitch('A', s)}
+              onChangePlaybackRate={(r) => handleChangePlaybackRate('A', r)}
+              onSyncBpm={() => handleSyncDeckBpm('A')}
               onChangeTrackBaseKey={(k) => {
                 if (!deckA.track) return;
                 const id = deckA.track.id;
@@ -3545,9 +3679,12 @@ export default function App() {
                 if (trackId?.startsWith('drive-')) {
                   setCachedDriveTrackAnalysis(trackId, { bpm });
                 }
-                setDeckA((p) =>
-                  p.track && !p.track.bpm ? { ...p, track: { ...p.track, bpm } } : p
-                );
+                setDeckA((p) => {
+                  if (!p.track) return p;
+                  if (p.track.sourceType === 'demo' && p.track.bpm) return p;
+                  if (hasExplicitBpmTag(p.track.name) && p.track.bpm) return p;
+                  return { ...p, track: { ...p.track, bpm } };
+                });
               }}
               onTrackAnalysis={(analysis) => handleDeckTrackAnalysis('A', analysis)}
               onTrackMediaRecovered={(trackId, recoveredUrl, isVideo) =>
@@ -3612,6 +3749,8 @@ export default function App() {
               onTimeUpdate={(t, d) => handleTimeUpdate('B', t, d)}
               onEnded={() => handleEnded('B')}
               onChangePitch={(s) => handleChangePitch('B', s)}
+              onChangePlaybackRate={(r) => handleChangePlaybackRate('B', r)}
+              onSyncBpm={() => handleSyncDeckBpm('B')}
               onChangeTrackBaseKey={(k) => {
                 if (!deckB.track) return;
                 const id = deckB.track.id;
@@ -3649,9 +3788,12 @@ export default function App() {
                 if (trackId?.startsWith('drive-')) {
                   setCachedDriveTrackAnalysis(trackId, { bpm });
                 }
-                setDeckB((p) =>
-                  p.track && !p.track.bpm ? { ...p, track: { ...p.track, bpm } } : p
-                );
+                setDeckB((p) => {
+                  if (!p.track) return p;
+                  if (p.track.sourceType === 'demo' && p.track.bpm) return p;
+                  if (hasExplicitBpmTag(p.track.name) && p.track.bpm) return p;
+                  return { ...p, track: { ...p.track, bpm } };
+                });
               }}
               onTrackAnalysis={(analysis) => handleDeckTrackAnalysis('B', analysis)}
               onTrackMediaRecovered={(trackId, recoveredUrl, isVideo) =>

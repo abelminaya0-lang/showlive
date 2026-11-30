@@ -35,6 +35,8 @@ interface DeckPanelProps {
   onTimeUpdate: (timeSec: number, durationSec: number) => void;
   onEnded: () => void;
   onChangePitch: (semitones: number) => void;
+  onChangePlaybackRate?: (rate: number) => void;
+  onSyncBpm?: () => void;
   onChangeTrackBaseKey?: (musicalKey: string) => void;
   onChangeSource: (source: DeckSource) => void;
   onToggleExpand: () => void;
@@ -84,6 +86,8 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
   onTimeUpdate,
   onEnded,
   onChangePitch,
+  onChangePlaybackRate,
+  onSyncBpm,
   onChangeTrackBaseKey,
   onChangeSource,
   onToggleExpand,
@@ -112,6 +116,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
   const recoveryAttemptedForRef = useRef<string | null>(null);
   const recoveringInFlightRef = useRef(false);
   const [showKeyPicker, setShowKeyPicker] = useState(false);
+  const [stripMode, setStripMode] = useState<'tono' | 'pitch'>('tono');
   const [introLoopActive, setIntroLoopActive] = useState(false);
   const introLoopActiveRef = useRef(introLoopActive);
   introLoopActiveRef.current = introLoopActive;
@@ -123,6 +128,11 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
   } | null>(null);
 
   const transposed = getTransposedKey(deck.track?.musicalKey, deck.pitchSemitones);
+  const playbackRate = deck.playbackRate ?? 1;
+  const pitchPct = Math.round((playbackRate - 1) * 1000) / 10;
+  const pitchPctText =
+    Math.abs(pitchPct) < 0.05 ? '0.0%' : `${pitchPct > 0 ? '+' : ''}${pitchPct.toFixed(1)}%`;
+  const isTempoSynced = Math.abs(playbackRate - 1) > 0.004;
 
   const attemptAudioRecovery = React.useCallback(
     async (failedUrl: string, trackId: string, trackName: string) => {
@@ -308,7 +318,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
       const trackId = deck.track.id;
       audioEngine.analyzeAudioUrl(resolvedUrl).then((res) => {
         if (cancelled || !res) return;
-        if (res.detectedBpm && !deck.track?.bpm) {
+        if (res.detectedBpm) {
           onDetectedBpm?.(res.detectedBpm);
         }
         onTrackAnalysis?.({
@@ -602,108 +612,179 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
 
   const PitchAndTransportStrip = (
     <div className="hidden md:flex relative w-[52px] lg:w-[58px] xl:w-[68px] shrink-0 flex-col items-center justify-between py-1 xl:py-2 px-1 xl:px-1.5 bg-[#101218] border border-white/15 rounded-lg select-none">
-      {/* Musical Note & Semitone readout */}
+      {/* Musical Note (TONO) or Tempo Pitch (%) readout */}
       <div className="flex flex-col items-center w-full">
+        {stripMode === 'tono' ? (
+          <button
+            type="button"
+            onClick={() => setShowKeyPicker((v) => !v)}
+            className={`w-full py-0.5 xl:py-1 px-0.5 xl:px-1 rounded border text-center transition-colors cursor-pointer mb-0.5 lg:mb-1 xl:mb-1.5 ${
+              deck.pitchSemitones === 0
+                ? 'bg-[#0A0B0F] border-[#22D3EE]/55 text-[#22D3EE] hover:bg-[#22D3EE]/15'
+                : deck.pitchSemitones > 0
+                ? 'bg-[#0A0B0F] border-[#FACC15]/70 text-[#FACC15] hover:bg-[#FACC15]/15'
+                : 'bg-[#0A0B0F] border-[#EC287B]/70 text-[#EC287B] hover:bg-[#EC287B]/15'
+            }`}
+            title="Elegir nota musical del cantante o tono original de la pista"
+          >
+            <span className="block text-[10px] xl:text-[11px] font-display font-extrabold leading-none truncate">
+              {deck.pitchSemitones === 0 && !deck.track?.musicalKey ? '0' : transposed.latin}
+            </span>
+            {(deck.pitchSemitones !== 0 || deck.track?.musicalKey) && (
+              <span className="hidden lg:block text-[8.5px] xl:text-[9px] font-mono-tabular opacity-80 leading-none mt-0.5">
+                {deck.pitchSemitones > 0
+                  ? `+${deck.pitchSemitones}`
+                  : deck.pitchSemitones === 0
+                  ? '0 st'
+                  : `${deck.pitchSemitones}`}
+              </span>
+            )}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onChangePlaybackRate?.(1)}
+            className={`w-full py-0.5 xl:py-1 px-0.5 rounded border text-center transition-colors cursor-pointer mb-0.5 lg:mb-1 xl:mb-1.5 ${
+              !isTempoSynced
+                ? 'bg-[#0A0B0F] border-[#34D399]/55 text-[#34D399] hover:bg-[#34D399]/15'
+                : 'bg-[#0A0B0F] border-[#22D3EE] text-[#22D3EE] hover:bg-[#22D3EE]/15'
+            }`}
+            title="Clic para volver al 0.0% (BPM original de la canción)"
+          >
+            <span className="block text-[9.5px] xl:text-[10.5px] font-mono-tabular font-extrabold leading-none truncate">
+              {pitchPctText}
+            </span>
+            {deck.track?.bpm ? (
+              <span className="hidden lg:block text-[8.5px] xl:text-[9px] font-mono-tabular opacity-85 leading-none mt-0.5">
+                {Math.round(deck.track.bpm * playbackRate)} BPM
+              </span>
+            ) : null}
+          </button>
+        )}
+
+        {/* Vertical TONO or Tempo PITCH slider */}
+        {(() => {
+          const isPitchMode = stripMode === 'pitch';
+          const clampedPitchRate = Math.max(0.84, Math.min(1.16, playbackRate));
+          const thumbTopPct = isPitchMode
+            ? ((1.16 - clampedPitchRate) / 0.32) * 100
+            : ((12 - deck.pitchSemitones) / 24) * 100;
+
+          return (
+            <div
+              role="slider"
+              aria-label={isPitchMode ? `Pitch Tempo Deck ${deck.id}` : `Tono Deck ${deck.id}`}
+              aria-valuemin={isPitchMode ? -16 : -12}
+              aria-valuemax={isPitchMode ? 16 : 12}
+              aria-valuenow={isPitchMode ? Math.round(pitchPct) : deck.pitchSemitones}
+              className="relative h-12 lg:h-14 xl:h-24 w-6 flex items-center justify-center cursor-ns-resize touch-none"
+              onDoubleClick={() =>
+                isPitchMode ? onChangePlaybackRate?.(1) : onChangePitch(0)
+              }
+              title={
+                isPitchMode
+                  ? 'Arrastrar para ajustar BPM · Doble clic = 0% (BPM natural)'
+                  : 'Doble clic para volver al tono original (0)'
+              }
+              onPointerDown={(e) => {
+                e.preventDefault();
+                const el = e.currentTarget;
+                const pointerId = e.pointerId;
+                try {
+                  el.setPointerCapture?.(pointerId);
+                } catch {
+                  // Ignore
+                }
+                const rect = el.getBoundingClientRect();
+                const updateFromY = (clientY: number) => {
+                  const rel =
+                    1 -
+                    Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
+                  if (isPitchMode) {
+                    const nextRate = 0.84 + rel * 0.32;
+                    const snappedRate =
+                      Math.abs(nextRate - 1) <= 0.008 ? 1 : Number(nextRate.toFixed(4));
+                    onChangePlaybackRate?.(snappedRate);
+                  } else {
+                    const semi = Math.round(rel * 24 - 12);
+                    onChangePitch(semi);
+                  }
+                };
+                updateFromY(e.clientY);
+                const onMove = (ev: PointerEvent) => updateFromY(ev.clientY);
+                const onUp = () => {
+                  try {
+                    el.releasePointerCapture?.(pointerId);
+                  } catch {
+                    // Ignore
+                  }
+                  window.removeEventListener('pointermove', onMove);
+                  window.removeEventListener('pointerup', onUp);
+                  window.removeEventListener('pointercancel', onUp);
+                };
+                window.addEventListener('pointermove', onMove);
+                window.addEventListener('pointerup', onUp);
+                window.addEventListener('pointercancel', onUp);
+              }}
+            >
+              <div className="w-1 h-full bg-[#090A0E] rounded-full relative border border-white/10">
+                <div
+                  className={`absolute top-1/2 -left-1.5 -right-1.5 h-[1px] ${
+                    isPitchMode ? 'bg-[#34D399]/60' : 'bg-[#FACC15]/50'
+                  }`}
+                />
+                <div
+                  className={`absolute left-1/2 -translate-x-1/2 w-5 h-2 rounded-sm border border-[#090A0E] ${
+                    isPitchMode
+                      ? 'bg-[#34D399] shadow-[0_0_6px_rgba(52,211,153,0.55)]'
+                      : 'bg-[#FACC15] shadow-[0_0_6px_rgba(250,204,21,0.5)]'
+                  }`}
+                  style={{
+                    top: `${Math.max(0, Math.min(100, thumbTopPct))}%`,
+                    transform: 'translate(-50%, -50%)',
+                  }}
+                />
+              </div>
+            </div>
+          );
+        })()}
+
         <button
           type="button"
-          onClick={() => setShowKeyPicker((v) => !v)}
-          className={`w-full py-0.5 xl:py-1 px-0.5 xl:px-1 rounded border text-center transition-colors cursor-pointer mb-0.5 lg:mb-1 xl:mb-1.5 ${
-            deck.pitchSemitones === 0
-              ? 'bg-[#0A0B0F] border-[#22D3EE]/55 text-[#22D3EE] hover:bg-[#22D3EE]/15'
-              : deck.pitchSemitones > 0
-              ? 'bg-[#0A0B0F] border-[#FACC15]/70 text-[#FACC15] hover:bg-[#FACC15]/15'
-              : 'bg-[#0A0B0F] border-[#EC287B]/70 text-[#EC287B] hover:bg-[#EC287B]/15'
+          onClick={() => setStripMode((m) => (m === 'tono' ? 'pitch' : 'tono'))}
+          className={`px-1 py-0.5 rounded text-[8px] lg:text-[9px] font-extrabold tracking-wider mt-0.5 cursor-pointer transition-colors ${
+            stripMode === 'tono'
+              ? 'text-[#FACC15] hover:bg-[#FACC15]/15'
+              : 'text-[#34D399] bg-[#34D399]/10 hover:bg-[#34D399]/20'
           }`}
-          title="Elegir nota musical del cantante o tono original de la pista"
+          title="Tocar para alternar entre TONO (semitonos) y PITCH (velocidad BPM)"
         >
-          <span className="block text-[10px] xl:text-[11px] font-display font-extrabold leading-none truncate">
-            {deck.pitchSemitones === 0 && !deck.track?.musicalKey ? '0' : transposed.latin}
-          </span>
-          {(deck.pitchSemitones !== 0 || deck.track?.musicalKey) && (
-            <span className="hidden lg:block text-[8.5px] xl:text-[9px] font-mono-tabular opacity-80 leading-none mt-0.5">
-              {deck.pitchSemitones > 0
-                ? `+${deck.pitchSemitones}`
-                : deck.pitchSemitones === 0
-                ? '0 st'
-                : `${deck.pitchSemitones}`}
-            </span>
-          )}
+          {stripMode === 'tono' ? 'TONO' : 'PITCH'}
         </button>
 
-        {/* Vertical TONO slider */}
-        <div
-          role="slider"
-          aria-label={`Tono Deck ${deck.id}`}
-          aria-valuemin={-12}
-          aria-valuemax={12}
-          aria-valuenow={deck.pitchSemitones}
-          className="relative h-12 lg:h-14 xl:h-24 w-6 flex items-center justify-center cursor-ns-resize touch-none"
-          onDoubleClick={() => onChangePitch(0)}
-          title="Doble clic para volver al tono original (0)"
-          onPointerDown={(e) => {
-            e.preventDefault();
-            const el = e.currentTarget;
-            const pointerId = e.pointerId;
-            try {
-              el.setPointerCapture?.(pointerId);
-            } catch {
-              // Ignore
-            }
-            const rect = el.getBoundingClientRect();
-            const updateFromY = (clientY: number) => {
-              const rel =
-                1 - Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
-              const semi = Math.round(rel * 24 - 12);
-              onChangePitch(semi);
-            };
-            updateFromY(e.clientY);
-            const onMove = (ev: PointerEvent) => updateFromY(ev.clientY);
-            const onUp = () => {
-              try {
-                el.releasePointerCapture?.(pointerId);
-              } catch {
-                // Ignore
-              }
-              window.removeEventListener('pointermove', onMove);
-              window.removeEventListener('pointerup', onUp);
-              window.removeEventListener('pointercancel', onUp);
-            };
-            window.addEventListener('pointermove', onMove);
-            window.addEventListener('pointerup', onUp);
-            window.addEventListener('pointercancel', onUp);
-          }}
-        >
-          <div className="w-1 h-full bg-[#090A0E] rounded-full relative border border-white/10">
-            <div className="absolute top-1/2 -left-1.5 -right-1.5 h-[1px] bg-[#FACC15]/50" />
-            <div
-              className="absolute left-1/2 -translate-x-1/2 w-5 h-2 rounded-sm bg-[#FACC15] border border-[#090A0E] shadow-[0_0_6px_rgba(250,204,21,0.5)]"
-              style={{
-                top: `${((12 - deck.pitchSemitones) / 24) * 100}%`,
-                transform: 'translate(-50%, -50%)',
-              }}
-            />
-          </div>
-        </div>
-
-        <span className="text-[8px] lg:text-[9px] font-extrabold tracking-wider text-[#FACC15] mt-0.5">
-          TONO
-        </span>
-
-        {/* - / + Pitch Step Buttons */}
+        {/* - / + Step Buttons (Semitones or Tempo Pitch %) */}
         <div className="flex items-center justify-center gap-0.5 lg:gap-1 mt-0.5">
           <button
             type="button"
-            onClick={() => onChangePitch(Math.max(-12, deck.pitchSemitones - 1))}
+            onClick={() =>
+              stripMode === 'tono'
+                ? onChangePitch(Math.max(-12, deck.pitchSemitones - 1))
+                : onChangePlaybackRate?.(Math.max(0.78, Number((playbackRate - 0.005).toFixed(4))))
+            }
             className="w-[18px] h-[18px] lg:w-5 lg:h-5 rounded bg-[#0A0B0F] hover:bg-[#1C202C] border border-white/20 text-slate-100 text-[11px] lg:text-xs font-bold flex items-center justify-center cursor-pointer"
-            title="Bajar 1 semitono"
+            title={stripMode === 'tono' ? 'Bajar 1 semitono' : 'Bajar Pitch -0.5% (más lento)'}
           >
             -
           </button>
           <button
             type="button"
-            onClick={() => onChangePitch(Math.min(12, deck.pitchSemitones + 1))}
+            onClick={() =>
+              stripMode === 'tono'
+                ? onChangePitch(Math.min(12, deck.pitchSemitones + 1))
+                : onChangePlaybackRate?.(Math.min(1.25, Number((playbackRate + 0.005).toFixed(4))))
+            }
             className="w-[18px] h-[18px] lg:w-5 lg:h-5 rounded bg-[#0A0B0F] hover:bg-[#1C202C] border border-white/20 text-slate-100 text-[11px] lg:text-xs font-bold flex items-center justify-center cursor-pointer"
-            title="Subir 1 semitono"
+            title={stripMode === 'tono' ? 'Subir 1 semitono' : 'Subir Pitch +0.5% (más rápido)'}
           >
             +
           </button>
@@ -1100,13 +1181,26 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                     } ${deck.isPlaying ? 'animate-spin' : ''}`}
                     style={{ animationDuration: '3s' }}
                   />
-                  <span className="whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isTempoSynced) onChangePlaybackRate?.(1);
+                    }}
+                    className={`whitespace-nowrap ${
+                      isTempoSynced ? 'text-[#34D399] hover:text-white cursor-pointer' : 'cursor-default'
+                    }`}
+                    title={
+                      isTempoSynced
+                        ? 'Pitch ajustado — Clic para volver instantáneamente al BPM original (0%)'
+                        : 'BPM calibrado de la pista'
+                    }
+                  >
                     {deck.track.bpm
-                      ? deck.syncedBpm && Math.abs((deck.playbackRate ?? 1) - 1) > 0.005
+                      ? deck.syncedBpm && isTempoSynced
                         ? `${Math.round(deck.track.bpm)}→${Math.round(deck.syncedBpm)} BPM`
-                        : `${Math.round(deck.track.bpm * (deck.playbackRate ?? 1))} BPM`
+                        : `${Math.round(deck.track.bpm * playbackRate)} BPM`
                       : 'AUDIO'}
-                  </span>
+                  </button>
                   {deck.track.bpm && deck.track.bpm > 40 && (() => {
                     const beatSec = 60 / deck.track.bpm;
                     const barOff =
@@ -1141,10 +1235,23 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                       </span>
                     );
                   })()}
-                  {Math.abs((deck.playbackRate ?? 1) - 1) > 0.005 && (
-                    <span className="px-1 py-0.2 rounded bg-[#34D399]/20 border border-[#34D399]/50 text-[#34D399] text-[9px] font-extrabold">
-                      SYNC
-                    </span>
+                  {deck.track.bpm && onSyncBpm && (
+                    <button
+                      type="button"
+                      onClick={onSyncBpm}
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold border transition-colors cursor-pointer whitespace-nowrap ${
+                        isTempoSynced
+                          ? 'bg-[#34D399] border-[#34D399] text-[#090A0E] shadow-[0_0_8px_rgba(52,211,153,0.45)]'
+                          : 'bg-white/10 hover:bg-[#34D399]/25 border-[#34D399]/45 text-[#34D399]'
+                      }`}
+                      title={
+                        isTempoSynced
+                          ? 'Clic para volver suavemente al BPM natural de esta canción'
+                          : 'SYNC: Igualar Pitch/BPM con el otro Deck'
+                      }
+                    >
+                      {isTempoSynced ? `SYNC ${pitchPctText}` : 'SYNC'}
+                    </button>
                   )}
                   {(suggestedMixOutSec ?? deck.track.coroMixOutSec) != null && deck.duration > 6 && (
                     <>
@@ -1485,12 +1592,12 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
       </div>
 
       {/* Mobile Bottom Ergonomic Transport & Pitch Dock (< md, >= 44px touch targets) */}
-      <div className="flex md:hidden items-center justify-between gap-2 pt-1 border-t border-white/10">
-        <div className="flex items-center gap-2 shrink-0">
+      <div className="flex md:hidden items-center justify-between gap-1.5 pt-1 border-t border-white/10">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={onCue}
-            className="w-12 h-11 rounded-xl border-2 border-[#FACC15] bg-[#0A0B0F] active:bg-[#FACC15]/25 text-[#FACC15] text-xs font-extrabold tracking-wide flex items-center justify-center cursor-pointer"
+            className="w-11 h-11 rounded-xl border-2 border-[#FACC15] bg-[#0A0B0F] active:bg-[#FACC15]/25 text-[#FACC15] text-[11px] font-extrabold tracking-wide flex items-center justify-center cursor-pointer"
           >
             CUE
           </button>
@@ -1498,7 +1605,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
           <button
             type="button"
             onClick={onTogglePlay}
-            className={`w-14 h-11 rounded-xl border-2 flex items-center justify-center cursor-pointer active:scale-95 transition-all ${
+            className={`w-13 h-11 rounded-xl border-2 flex items-center justify-center cursor-pointer active:scale-95 transition-all ${
               deck.isPlaying
                 ? deck.id === 'A'
                   ? 'border-[#22D3EE] bg-[#22D3EE] text-[#090A0E] shadow-[0_0_16px_rgba(34,211,238,0.55)]'
@@ -1515,40 +1622,77 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
               <Play className="w-5 h-5 fill-current ml-0.5" />
             )}
           </button>
+
+          {deck.track?.bpm && onSyncBpm && (
+            <button
+              type="button"
+              onClick={onSyncBpm}
+              className={`h-11 px-2.5 rounded-xl border text-[10.5px] font-extrabold flex flex-col items-center justify-center cursor-pointer ${
+                isTempoSynced
+                  ? 'bg-[#34D399] border-[#34D399] text-[#090A0E]'
+                  : 'bg-[#0A0B0F] border-[#34D399]/55 text-[#34D399]'
+              }`}
+              title="SYNC: Igualar BPM o regresar suave al BPM original"
+            >
+              <span className="leading-none">SYNC</span>
+              <span className="text-[9px] font-mono-tabular leading-none mt-0.5 opacity-85">
+                {Math.round(deck.track.bpm * playbackRate)}
+              </span>
+            </button>
+          )}
         </div>
 
-        {/* Mobile Pitch Control (-1 / Readout / +1) */}
-        <div className="flex items-center gap-1.5">
+        {/* Mobile Pitch Control (- / Readout / +) with TONO <-> PITCH toggle */}
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={() => onChangePitch(Math.max(-12, deck.pitchSemitones - 1))}
-            className="w-11 h-11 rounded-xl bg-[#0A0B0F] active:bg-[#1C202C] border border-white/20 text-white text-base font-extrabold flex items-center justify-center cursor-pointer"
-            title="Bajar 1 semitono"
+            onClick={() =>
+              stripMode === 'tono'
+                ? onChangePitch(Math.max(-12, deck.pitchSemitones - 1))
+                : onChangePlaybackRate?.(Math.max(0.78, Number((playbackRate - 0.005).toFixed(4))))
+            }
+            className="w-10 h-11 rounded-xl bg-[#0A0B0F] active:bg-[#1C202C] border border-white/20 text-white text-base font-extrabold flex items-center justify-center cursor-pointer"
+            title={stripMode === 'tono' ? 'Bajar 1 semitono' : 'Bajar Pitch -0.5%'}
           >
             -
           </button>
           <button
             type="button"
-            onClick={() => onChangePitch(0)}
-            className="min-w-[64px] h-11 px-2 rounded-xl bg-[#0A0B0F] border border-[#FACC15]/50 flex flex-col items-center justify-center cursor-pointer"
-            title="Tocar para volver al tono original (0)"
+            onClick={() => setStripMode((m) => (m === 'tono' ? 'pitch' : 'tono'))}
+            onDoubleClick={() =>
+              stripMode === 'tono' ? onChangePitch(0) : onChangePlaybackRate?.(1)
+            }
+            className={`min-w-[60px] h-11 px-1.5 rounded-xl bg-[#0A0B0F] border flex flex-col items-center justify-center cursor-pointer ${
+              stripMode === 'tono' ? 'border-[#FACC15]/50' : 'border-[#34D399]/60'
+            }`}
+            title="Tocar para alternar TONO/PITCH · Doble toque = 0"
           >
-            <span className="text-[9px] font-extrabold text-[#FACC15] uppercase leading-none">
-              TONO
+            <span
+              className={`text-[9px] font-extrabold uppercase leading-none ${
+                stripMode === 'tono' ? 'text-[#FACC15]' : 'text-[#34D399]'
+              }`}
+            >
+              {stripMode === 'tono' ? 'TONO' : 'PITCH'}
             </span>
-            <span className="text-xs font-mono-tabular font-bold text-white leading-tight mt-0.5">
-              {deck.pitchSemitones > 0
-                ? `+${deck.pitchSemitones}`
-                : deck.pitchSemitones === 0
-                ? '0 st'
-                : `${deck.pitchSemitones}`}
+            <span className="text-[11px] font-mono-tabular font-bold text-white leading-tight mt-0.5">
+              {stripMode === 'tono'
+                ? deck.pitchSemitones > 0
+                  ? `+${deck.pitchSemitones}`
+                  : deck.pitchSemitones === 0
+                  ? '0 st'
+                  : `${deck.pitchSemitones}`
+                : pitchPctText}
             </span>
           </button>
           <button
             type="button"
-            onClick={() => onChangePitch(Math.min(12, deck.pitchSemitones + 1))}
-            className="w-11 h-11 rounded-xl bg-[#0A0B0F] active:bg-[#1C202C] border border-white/20 text-white text-base font-extrabold flex items-center justify-center cursor-pointer"
-            title="Subir 1 semitono"
+            onClick={() =>
+              stripMode === 'tono'
+                ? onChangePitch(Math.min(12, deck.pitchSemitones + 1))
+                : onChangePlaybackRate?.(Math.min(1.25, Number((playbackRate + 0.005).toFixed(4))))
+            }
+            className="w-10 h-11 rounded-xl bg-[#0A0B0F] active:bg-[#1C202C] border border-white/20 text-white text-base font-extrabold flex items-center justify-center cursor-pointer"
+            title={stripMode === 'tono' ? 'Subir 1 semitono' : 'Subir Pitch +0.5%'}
           >
             +
           </button>

@@ -2,11 +2,30 @@ import { DriveMusicFile } from '../types/showlive';
 import { evaluateHarmonicCompatibility } from './musicalNotes';
 
 /**
+ * Returns true if the filename carries an explicit DJ BPM tag or leading BPM prefix
+ * (e.g. "Salsa [104 BPM].mp3" or "095 - Daddy Yankee.wav").
+ */
+export function hasExplicitBpmTag(name: string): boolean {
+  if (!name) return false;
+  const clean = name.replace(/\.[a-z0-9]{2,5}$/i, '').trim();
+  if (/(?:^|[\s\-_([\]])(\d{2,3}(?:\.\d{1,2})?)\s*bpm(?=$|[\s\-_)\].])/i.test(clean)) {
+    return true;
+  }
+  if (/^0*(\d{2,3}(?:\.\d)?)\s*[-–_|]\s*\S/.test(clean)) {
+    const m = clean.match(/^0*(\d{2,3}(?:\.\d)?)\s*[-–_|]/);
+    const n = m ? Math.round(Number(m[1])) : 0;
+    return n >= 55 && n <= 205;
+  }
+  return false;
+}
+
+/**
  * Extracts BPM from DJ-formatted track filenames, e.g.:
  * - "090 - Ya Es Muy Tarde - Smoky.flac" -> 90
  * - "095 - 160. Daddy Yankee - Yo Voy.wav" -> 95
  * - "Salsa Mix [104 BPM].mp3" -> 104
  * - "Cumbia - 98bpm - En Vivo.wav" -> 98
+ * Avoids misreading arbitrary title numbers ("100 Años", "Track 85") as BPM.
  */
 export function extractBpmFromTrackName(name: string): number | null {
   if (!name) return null;
@@ -22,25 +41,18 @@ export function extractBpmFromTrackName(name: string): number | null {
   }
 
   // 2. Leading BPM prefix ("090 - ...", "095 - 160. ...", "128_...")
-  const leadingMatch = clean.match(/^0*(\d{2,3}(?:\.\d)?)\s*[-–_|]/);
+  // Skip bare 2-digit track numbers like "01 - ", "12 - " unless >= 55 BPM
+  const leadingMatch = clean.match(/^0*(\d{2,3}(?:\.\d)?)\s*[-–_|]\s*\S/);
   if (leadingMatch) {
     const n = Math.round(Number(leadingMatch[1]));
     if (n >= 55 && n <= 205) return n;
   }
 
   // 3. Bracketed BPM ("[102]", "(96)")
-  const bracketMatch = clean.match(/(?:\[|\()\s*0*(\d{2,3})\s*(?:\]|\))/);
+  const bracketMatch = clean.match(/(?:^|[\s\-_])(?:\[|\()\s*0*(\d{2,3})\s*(?:\]|\))/);
   if (bracketMatch) {
     const n = Number(bracketMatch[1]);
     if (n >= 60 && n <= 195) return n;
-  }
-
-  // 4. Delimited standalone 2-3 digit BPM token ("Artist - 102 - Title")
-  const tokenRegex = /(?:^|[\s\-_])0*(\d{2,3})(?=[\s\-_]|$)/g;
-  let m: RegExpExecArray | null;
-  while ((m = tokenRegex.exec(clean)) !== null) {
-    const n = Number(m[1]);
-    if (n >= 65 && n <= 185) return n;
   }
 
   return null;
@@ -234,8 +246,8 @@ export function computeTempoSync(
     }
   }
 
-  const compatible = best.ratio >= 0.84 && best.ratio <= 1.18;
-  const clampedRatio = Number(Math.max(0.85, Math.min(1.18, best.ratio)).toFixed(4));
+  const compatible = best.ratio >= 0.78 && best.ratio <= 1.25;
+  const clampedRatio = Number(Math.max(0.78, Math.min(1.25, best.ratio)).toFixed(4));
   const pctDiff = Math.round((clampedRatio - 1) * 1000) / 10;
   const pctText =
     pctDiff === 0 ? '0%' : `${pctDiff > 0 ? '+' : ''}${pctDiff.toFixed(1)}%`;
