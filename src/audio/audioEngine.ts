@@ -1087,8 +1087,8 @@ class ShowLiveAudioEngine {
     const totalDur = buffer.length / sr;
     const hopRate = sr / hopSamples;
     const minBpm = 62;
-    const maxBpm = 172;
-    const minLag = Math.max(30, Math.floor((60 / maxBpm) * hopRate));
+    const maxBpm = 186;
+    const minLag = Math.max(26, Math.floor((60 / maxBpm) * hopRate));
     const maxLag = Math.min(820, Math.ceil((60 / minBpm) * hopRate) * 4 + 4);
 
     const computeSegmentAutocorr = (segStartSample: number, segDurSec: number) => {
@@ -1260,7 +1260,7 @@ class ShowLiveAudioEngine {
       const meanComb = combSum / Math.max(1e-6, wSum);
       const meanKick = kickSum / Math.max(1e-6, wSum);
       const prior =
-        bpm >= 84 && bpm <= 138 ? 1.08 : bpm >= 72 && bpm <= 150 ? 1.0 : 0.91;
+        bpm >= 84 && bpm <= 138 ? 1.08 : bpm >= 70 && bpm <= 158 ? 1.01 : 0.92;
 
       return {
         total: (meanComb * 0.62 + medianSeg * 0.38) * prior,
@@ -1272,7 +1272,7 @@ class ShowLiveAudioEngine {
     // Coarse 0.5 BPM tempogram scan
     let coarseBestBpm = 100;
     let coarseBestTotal = -Infinity;
-    for (let bpm = 65; bpm <= 168; bpm += 0.5) {
+    for (let bpm = 65; bpm <= 184; bpm += 0.5) {
       const sc = scoreCandidateBpm(bpm);
       if (sc.total > coarseBestTotal) {
         coarseBestTotal = sc.total;
@@ -1287,7 +1287,7 @@ class ShowLiveAudioEngine {
       coarseBestBpm * 2,
       (coarseBestBpm * 2) / 3,
       (coarseBestBpm * 3) / 2,
-    ].filter((b) => b >= 66 && b <= 166);
+    ].filter((b) => b >= 66 && b <= 184);
 
     let chosenBpm = coarseBestBpm;
     const baseMetrics = scoreCandidateBpm(coarseBestBpm);
@@ -1333,7 +1333,7 @@ class ShowLiveAudioEngine {
     let fineBestBpm = chosenBpm;
     let fineBestScore = -Infinity;
     const scanLow = Math.max(62, chosenBpm - 1.5);
-    const scanHigh = Math.min(170, chosenBpm + 1.5);
+    const scanHigh = Math.min(185, chosenBpm + 1.5);
     for (let bpm = scanLow; bpm <= scanHigh; bpm += 0.05) {
       const sc = scoreCandidateBpm(bpm).total;
       if (sc > fineBestScore) {
@@ -1345,7 +1345,7 @@ class ShowLiveAudioEngine {
     const nearestInt = Math.round(fineBestBpm);
     const snapped = Math.round(fineBestBpm * 10) / 10;
     const finalBpm = Math.abs(fineBestBpm - nearestInt) <= 0.28 ? nearestInt : snapped;
-    return Math.max(64, Math.min(168, finalBpm));
+    return Math.max(64, Math.min(184, finalBpm));
   }
 
   /**
@@ -1420,7 +1420,7 @@ class ShowLiveAudioEngine {
       }
       const lowRms = Math.sqrt(sumLow / hopSamples);
       const fullRms = Math.sqrt(sumFull / hopSamples);
-      const onset = Math.max(0, lowRms - prevLow) * 0.8 + Math.max(0, fullRms - prevFull) * 0.2;
+      const onset = Math.max(0, lowRms - prevLow) * 0.68 + Math.max(0, fullRms - prevFull) * 0.32;
       prevLow = lowRms;
       prevFull = fullRms;
 

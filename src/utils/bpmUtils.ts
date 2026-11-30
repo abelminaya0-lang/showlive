@@ -246,8 +246,10 @@ export function computeTempoSync(
     }
   }
 
-  const compatible = best.ratio >= 0.72 && best.ratio <= 1.35;
-  const clampedRatio = Number(Math.max(0.72, Math.min(1.35, best.ratio)).toFixed(4));
+  const naturalCompatible = best.ratio >= 0.8 && best.ratio <= 1.24;
+  const clampedRatio = naturalCompatible
+    ? Number(best.ratio.toFixed(4))
+    : 1;
   const pctDiff = Math.round((clampedRatio - 1) * 1000) / 10;
   const pctText =
     pctDiff === 0 ? '0%' : `${pctDiff > 0 ? '+' : ''}${pctDiff.toFixed(1)}%`;
@@ -255,21 +257,24 @@ export function computeTempoSync(
   const formatBpm = (b: number) =>
     Math.abs(b - Math.round(b)) < 0.15 ? `${Math.round(b)}` : `${b.toFixed(1)}`;
 
-  const label =
-    best.mode === 'exact'
-      ? `${formatBpm(inc)} BPM (Exacto)`
-      : best.mode === 'double'
-      ? `${formatBpm(inc)}×2 → ${formatBpm(out)} BPM (${pctText})`
-      : best.mode === 'half'
-      ? `${formatBpm(inc)}÷2 → ${formatBpm(out)} BPM (${pctText})`
-      : `${formatBpm(inc)} → ${formatBpm(out)} BPM (${pctText})`;
+  const label = !naturalCompatible
+    ? `${formatBpm(out)} → ${formatBpm(inc)} BPM (Drop Cut)`
+    : best.mode === 'exact'
+    ? `${formatBpm(inc)} BPM (Exacto)`
+    : best.mode === 'double'
+    ? `${formatBpm(inc)}×2 → ${formatBpm(out)} BPM (${pctText})`
+    : best.mode === 'half'
+    ? `${formatBpm(inc)}÷2 → ${formatBpm(out)} BPM (${pctText})`
+    : `${formatBpm(inc)} → ${formatBpm(out)} BPM (${pctText})`;
 
   return {
-    compatible,
+    compatible: naturalCompatible,
     ratio: clampedRatio,
-    targetBpm: Math.round(out * 10) / 10,
+    targetBpm: naturalCompatible ? Math.round(out * 10) / 10 : Math.round(inc * 10) / 10,
     incomingBaseBpm: Math.round(inc * 10) / 10,
-    effectiveIncomingBpm: Math.round(best.effBpm * 10) / 10,
+    effectiveIncomingBpm: naturalCompatible
+      ? Math.round(best.effBpm * 10) / 10
+      : Math.round(inc * 10) / 10,
     mode: best.mode,
     pctDiff,
     label,

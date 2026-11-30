@@ -2342,22 +2342,34 @@ export default function App() {
         // STAGE 1 — OFF-AIR PRE-SYNC LOCK:
         // Incoming channel stays completely silent on Master (volume = 0.0, audible only on PFL Cue 🎧 if toggled)
         // while the PI PLL locks incoming BPM + Beat-1 phase strictly to outgoing Beat before going on-air!
+        const isDropCutMode = !sync.compatible;
         showToast(
-          isManual
+          isDropCutMode
+            ? `Pre-Sync Drop Cut: ${sync.label} · Filtro de salida limpio → Deck ${toDeckId}`
+            : isManual
             ? `Pre-Sync: cuadrando BPM y golpe → Deck ${toDeckId}`
             : `Pre-Sync: ajustando BPM (${sync.label}) y golpe antes de soltar al aire → Deck ${toDeckId}`
         );
 
         const preSyncStartMs = performance.now();
-        const preSyncMinMs = isManual ? 140 : 280;
-        const preSyncMaxMs = isManual
+        const preSyncMinMs = isDropCutMode ? 120 : isManual ? 140 : 280;
+        const preSyncMaxMs = isDropCutMode
+          ? Math.min(340, Math.max(160, meanBeatMs * 0.65))
+          : isManual
           ? Math.min(480, Math.max(240, meanBeatMs * 1.1))
           : Math.min(1650, Math.max(620, meanBeatMs * 2.2));
         let preSyncTrim = 1;
         let preSyncIntegral = 0;
         let preSyncLastMs = preSyncStartMs;
 
-        if (activeFromEl && activeToEl && !activeFromEl.paused && fromBaseBpm > 40 && toBaseBpm > 40) {
+        if (
+          !isDropCutMode &&
+          activeFromEl &&
+          activeToEl &&
+          !activeFromEl.paused &&
+          fromBaseBpm > 40 &&
+          toBaseBpm > 40
+        ) {
           await new Promise<void>((resolvePreSync) => {
             const stepPreSync = () => {
               if (autoTransitionDeckRef.current !== fromDeckId) {
@@ -2374,10 +2386,12 @@ export default function App() {
                 return;
               }
 
+              const activeToGrid =
+                sync.mode === 'double' && elapsed < 240 ? toSrcBeat : toAlignedBeat;
               const pFrom =
                 ((((activeFromEl.currentTime - fromBarOff) / fromSrcBeat) % 1) + 1) % 1;
               const pTo =
-                ((((activeToEl.currentTime - toBarOff) / toAlignedBeat) % 1) + 1) % 1;
+                ((((activeToEl.currentTime - toBarOff) / activeToGrid) % 1) + 1) % 1;
               let errBeats = pFrom - pTo;
               if (errBeats > 0.5) errBeats -= 1;
               if (errBeats < -0.5) errBeats += 1;
@@ -2431,7 +2445,9 @@ export default function App() {
         if (autoTransitionDeckRef.current !== fromDeckId) return;
 
         showToast(
-          isManual
+          isDropCutMode
+            ? `Cambio de Género: ${sync.label} · Drop limpio en Beat 1 → Deck ${toDeckId}`
+            : isManual
             ? `Mezclar Ahora: ${sync.label} · Golpe cuadrado → Deck ${toDeckId}`
             : `Auto DJ: ${sync.label} · BPM y compás cuadrados → Deck ${toDeckId}`
         );
@@ -2443,28 +2459,30 @@ export default function App() {
         const remainingWallMs = (remainingFromSrc / Math.max(0.5, fromStartRate)) * 1000;
 
         // Quantize transition duration strictly to integer 4-beat compases:
-        // Manual "Mezclar Ahora" = brisk 2-bar (or 1-bar) mix; Automatic = pro 4-bar (or 2-bar) Coro/Drop blend
+        // Fast tempos (>=145 BPM like Merengue/Salsa/D&B) double bar count so the blend stays musical (~10-13s).
+        // Cross-genre Drop Cut uses a brisk 2-bar high-pass sweep & Beat-1 drop so kicks never clash.
         const maxBudgetMs = remainingWallMs * 0.88;
-        const targetBars = isManual
-          ? maxBudgetMs >= 2 * meanBarMs
-            ? 2
-            : 1
+        const fastTempoMult = avgMixBpm >= 145 ? 2 : 1;
+        const desiredBars = isDropCutMode
+          ? 2 * fastTempoMult
+          : isManual
+          ? 2 * fastTempoMult
           : fromDur < 45
-          ? maxBudgetMs >= 2 * meanBarMs
+          ? 2 * fastTempoMult
+          : 4 * fastTempoMult;
+        const targetBars =
+          maxBudgetMs >= desiredBars * meanBarMs
+            ? desiredBars
+            : maxBudgetMs >= 2 * meanBarMs
             ? 2
-            : 1
-          : maxBudgetMs >= 4 * meanBarMs
-          ? 4
-          : maxBudgetMs >= 2 * meanBarMs
-          ? 2
-          : 1;
+            : 1;
         const targetMixMs = Math.max(2000, Math.round(targetBars * meanBarMs));
 
         const mixStartWallMs = performance.now();
         let lastLoopWallMs = mixStartWallMs;
         let lastUiSyncMs = -100;
-        let pllTrim = preSyncTrim;
-        let pllIntegral = preSyncIntegral * 0.5;
+        let pllTrim = isDropCutMode ? 1 : preSyncTrim;
+        let pllIntegral = isDropCutMode ? 0 : preSyncIntegral * 0.5;
         let beatPhaseLocked = true;
         let accelAnchor: { wallMs: number; tStart: number } | null = null;
         let lastPhaseState: AutoDjPhase = 'blending';
@@ -2493,58 +2511,69 @@ export default function App() {
             t = Math.min(1, elapsedMs / targetMixMs);
           }
 
-          // Coupled Master-Tempo Bridge (t = 0.28..0.84):
-          // Bar 1 stays strictly locked to outgoing BPM until golpe aligns; middle bars glide BOTH decks together to incoming 1.0000x
-          let tempoRamp = 0;
-          if (t >= 0.84) {
-            tempoRamp = 1;
-          } else if (t > 0.28) {
-            const tr = (t - 0.28) / 0.56;
-            tempoRamp = tr * tr * (3 - 2 * tr);
-          }
-          const masterBpm = startEffBpm + (endEffBpm - startEffBpm) * tempoRamp;
-          const baseFromRate = (masterBpm / Math.max(40, startEffBpm)) * fromStartRate;
-          const baseToRate = sync.compatible
-            ? masterBpm / Math.max(40, endEffBpm)
-            : sync.ratio + (1 - sync.ratio) * tempoRamp;
-
-          // Two-Stage PI-Controlled Continuous PLL Phase Tracker across any genre (Salsa/Reggaeton/Cumbia)
+          let baseFromRate = fromStartRate;
+          let baseToRate = 1;
+          let masterBpm = endEffBpm;
           let latestPhaseErrBeats = 0;
-          if (
-            activeFromEl &&
-            activeToEl &&
-            !activeFromEl.paused &&
-            !activeToEl.paused &&
-            fromBaseBpm > 40 &&
-            toBaseBpm > 40
-          ) {
-            const pFrom =
-              ((((activeFromEl.currentTime - fromBarOff) / fromSrcBeat) % 1) + 1) % 1;
-            const pTo = ((((activeToEl.currentTime - toBarOff) / toAlignedBeat) % 1) + 1) % 1;
-            let errBeats = pFrom - pTo;
-            if (errBeats > 0.5) errBeats -= 1;
-            if (errBeats < -0.5) errBeats += 1;
-            latestPhaseErrBeats = Math.abs(errBeats);
 
-            if (t < 0.78) {
-              pllIntegral = Math.max(-0.26, Math.min(0.26, pllIntegral + errBeats * dtSec));
-              const desiredTrim = Math.max(
-                0.965,
-                Math.min(1.035, 1 + errBeats * 0.48 + pllIntegral * 0.22)
-              );
-              pllTrim = pllTrim * 0.72 + desiredTrim * 0.28;
-            } else if (t < 0.88) {
-              pllIntegral *= 0.7;
-              pllTrim = pllTrim * 0.68 + 0.32;
-            } else {
+          if (isDropCutMode) {
+            // Cross-Genre Drop Cut: keep both tracks cleanly at their natural grooves (zero distortion/trainwreck)
+            baseFromRate = fromStartRate;
+            baseToRate = 1;
+            masterBpm = endEffBpm;
+            pllTrim = 1;
+            pllIntegral = 0;
+          } else {
+            // Coupled Master-Tempo Bridge (t = 0.28..0.84):
+            // Bar 1 stays strictly locked to outgoing BPM until golpe aligns; middle bars glide BOTH decks together to incoming 1.0000x
+            let tempoRamp = 0;
+            if (t >= 0.84) {
+              tempoRamp = 1;
+            } else if (t > 0.28) {
+              const tr = (t - 0.28) / 0.56;
+              tempoRamp = tr * tr * (3 - 2 * tr);
+            }
+            masterBpm = startEffBpm + (endEffBpm - startEffBpm) * tempoRamp;
+            baseFromRate = (masterBpm / Math.max(40, startEffBpm)) * fromStartRate;
+            baseToRate = masterBpm / Math.max(40, endEffBpm);
+
+            // Two-Stage PI-Controlled Continuous PLL Phase Tracker across any genre (Salsa/Reggaeton/Cumbia)
+            if (
+              activeFromEl &&
+              activeToEl &&
+              !activeFromEl.paused &&
+              !activeToEl.paused &&
+              fromBaseBpm > 40 &&
+              toBaseBpm > 40
+            ) {
+              const pFrom =
+                ((((activeFromEl.currentTime - fromBarOff) / fromSrcBeat) % 1) + 1) % 1;
+              const pTo = ((((activeToEl.currentTime - toBarOff) / toAlignedBeat) % 1) + 1) % 1;
+              let errBeats = pFrom - pTo;
+              if (errBeats > 0.5) errBeats -= 1;
+              if (errBeats < -0.5) errBeats += 1;
+              latestPhaseErrBeats = Math.abs(errBeats);
+
+              if (t < 0.78) {
+                pllIntegral = Math.max(-0.26, Math.min(0.26, pllIntegral + errBeats * dtSec));
+                const desiredTrim = Math.max(
+                  0.965,
+                  Math.min(1.035, 1 + errBeats * 0.48 + pllIntegral * 0.22)
+                );
+                pllTrim = pllTrim * 0.72 + desiredTrim * 0.28;
+              } else if (t < 0.88) {
+                pllIntegral *= 0.7;
+                pllTrim = pllTrim * 0.68 + 0.32;
+              } else {
+                pllIntegral = 0;
+                pllTrim = 1;
+              }
+            } else if (t >= 0.88) {
               pllIntegral = 0;
               pllTrim = 1;
+            } else if (t >= 0.78) {
+              pllTrim = pllTrim * 0.68 + 0.32;
             }
-          } else if (t >= 0.88) {
-            pllIntegral = 0;
-            pllTrim = 1;
-          } else if (t >= 0.78) {
-            pllTrim = pllTrim * 0.68 + 0.32;
           }
 
           if (!beatPhaseLocked && (latestPhaseErrBeats < 0.08 || t >= 0.24)) {
@@ -2555,25 +2584,30 @@ export default function App() {
           audioEngine.setDeckPlaybackRate(toDeckId, baseToRate * pllTrim, true);
 
           // Hold crossfader & outgoing volume steady until Beat-1 golpe & BPM lock cleanly, then lower volume gradually
-          const fadeStartT = beatPhaseLocked ? 0.22 : 0.26;
-          const xfProg = t <= 0.14 ? 0 : Math.min(1, (t - 0.14) / 0.74);
+          const fadeStartT = isDropCutMode ? 0.14 : beatPhaseLocked ? 0.22 : 0.26;
+          const xfStartT = isDropCutMode ? 0.18 : 0.14;
+          const xfSpan = isDropCutMode ? 0.52 : 0.74;
+          const xfProg = t <= xfStartT ? 0 : Math.min(1, (t - xfStartT) / xfSpan);
           const smoothXf = xfProg * xfProg * (3 - 2 * xfProg);
           const xf = startXf + (targetSide - startXf) * smoothXf;
 
-          // Incoming channel volume rises smoothly right after off-air Pre-Sync lock (0 -> 1 across t = 0..0.42)
-          const iv = Math.min(1, t / 0.42);
+          // Incoming channel volume: Drop Cut opens punchily after outgoing bass sweeps out; Beatmatch blends smoothly 0..0.42
+          const iv = isDropCutMode
+            ? Math.max(0, Math.min(1, (t - 0.18) / 0.26))
+            : Math.min(1, t / 0.42);
           const inVol = Number((0.5 * (1 - Math.cos(Math.PI * iv))).toFixed(3));
 
-          // Outgoing channel volume fades little by little from fadeStartT -> 0.88 (silenced cleanly well before exit tail!)
+          // Outgoing channel volume fades smoothly down to 0
+          const fadeEndT = isDropCutMode ? 0.68 : 0.88;
           let outVol = startFromVol;
-          if (t >= 0.88) {
+          if (t >= fadeEndT) {
             outVol = 0;
           } else if (t > fadeStartT) {
-            const ov = (t - fadeStartT) / (0.88 - fadeStartT);
+            const ov = (t - fadeStartT) / (fadeEndT - fadeStartT);
             outVol = Number((startFromVol * 0.5 * (1 + Math.cos(Math.PI * ov))).toFixed(3));
           }
 
-          // Pro Club 3-Band EQ Choreography (Bass Swap + Clean Exit Tuck)
+          // Pro Club 3-Band EQ Choreography
           let outHigh = startFromEq.high;
           let outMid = startFromEq.mid;
           let outLow = startFromEq.low;
@@ -2584,7 +2618,41 @@ export default function App() {
           let inFilter = 0.22;
           let nextPhase: AutoDjPhase = 'blending';
 
-          if (t < 0.24) {
+          if (isDropCutMode) {
+            if (t < 0.28) {
+              nextPhase = 'blending';
+              const p1 = t / 0.28;
+              outLow = Number((startFromEq.low + (-24 - startFromEq.low) * p1).toFixed(1));
+              outMid = Number((startFromEq.mid - 4.0 * p1).toFixed(1));
+              outFilter = Number((startFromEq.filter + 0.52 * p1).toFixed(2));
+              inLow = -12;
+              inMid = -2.5;
+              inHigh = -1.5;
+              inFilter = 0.18;
+            } else if (t <= 0.52) {
+              nextPhase = 'bass-swap';
+              const s = (t - 0.28) / 0.24;
+              const smoothS = s * s * (3 - 2 * s);
+              outLow = -24;
+              outMid = Number((startFromEq.mid - 4.0 - 8.0 * smoothS).toFixed(1));
+              outHigh = Number((startFromEq.high - 6.0 * smoothS).toFixed(1));
+              outFilter = Number((startFromEq.filter + 0.52 + 0.22 * smoothS).toFixed(2));
+              inLow = Number((-12 + 12 * smoothS).toFixed(1));
+              inMid = Number((-2.5 + 2.5 * smoothS).toFixed(1));
+              inHigh = Number((-1.5 + 1.5 * smoothS).toFixed(1));
+              inFilter = Number((0.18 * (1 - smoothS)).toFixed(2));
+            } else {
+              nextPhase = 'gliding';
+              outLow = -24;
+              outMid = -14;
+              outHigh = -10;
+              outFilter = 0.78;
+              inLow = 0;
+              inMid = 0;
+              inHigh = 0;
+              inFilter = 0;
+            }
+          } else if (t < 0.24) {
             nextPhase = 'blending';
             inLow = -24;
             inMid = -4.5;

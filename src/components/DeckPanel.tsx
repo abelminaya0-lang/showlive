@@ -293,7 +293,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
         if (pendingSeekRef.current !== null && el.readyState >= 1) {
           const target = pendingSeekRef.current;
           pendingSeekRef.current = null;
-          if (Math.abs(el.currentTime - target) > 0.08) {
+          if (!audioEngine.isDeckAutoControlled(deck.id) && el.paused && Math.abs(el.currentTime - target) > 0.08) {
             el.currentTime = target;
           }
         }
@@ -333,6 +333,10 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
   useEffect(() => {
     const el = mediaRef.current;
     if (!el || deck.source !== 'local' || introLoopActiveRef.current) return;
+    if (audioEngine.isDeckAutoControlled(deck.id)) {
+      pendingSeekRef.current = null;
+      return;
+    }
     if (Math.abs(el.currentTime - deck.currentTime) > 0.35) {
       if (el.readyState >= 1) {
         pendingSeekRef.current = null;
@@ -341,7 +345,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
         pendingSeekRef.current = deck.currentTime;
       }
     }
-  }, [deck.currentTime, deck.source, resolvedUrl]);
+  }, [deck.id, deck.currentTime, deck.source, resolvedUrl]);
 
   // Sync pitch shifter, stem isolation & beatmatched playbackRate (with key lock)
   useEffect(() => {
@@ -1307,7 +1311,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                 if (pendingSeekRef.current !== null && el.readyState >= 1) {
                   const target = pendingSeekRef.current;
                   pendingSeekRef.current = null;
-                  if (Math.abs(el.currentTime - target) > 0.08) {
+                  if (!audioEngine.isDeckAutoControlled(deck.id) && el.paused && Math.abs(el.currentTime - target) > 0.08) {
                     el.currentTime = target;
                     return;
                   }
@@ -1326,7 +1330,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                 if (pendingSeekRef.current !== null) {
                   const target = pendingSeekRef.current;
                   pendingSeekRef.current = null;
-                  if (Math.abs(el.currentTime - target) > 0.08) {
+                  if (!audioEngine.isDeckAutoControlled(deck.id) && Math.abs(el.currentTime - target) > 0.08) {
                     el.currentTime = target;
                   }
                 }
