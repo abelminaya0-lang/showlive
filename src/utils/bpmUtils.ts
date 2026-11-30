@@ -246,8 +246,8 @@ export function computeTempoSync(
     }
   }
 
-  const compatible = best.ratio >= 0.78 && best.ratio <= 1.25;
-  const clampedRatio = Number(Math.max(0.78, Math.min(1.25, best.ratio)).toFixed(4));
+  const compatible = best.ratio >= 0.72 && best.ratio <= 1.35;
+  const clampedRatio = Number(Math.max(0.72, Math.min(1.35, best.ratio)).toFixed(4));
   const pctDiff = Math.round((clampedRatio - 1) * 1000) / 10;
   const pctText =
     pctDiff === 0 ? '0%' : `${pctDiff > 0 ? '+' : ''}${pctDiff.toFixed(1)}%`;
@@ -324,35 +324,103 @@ export interface AutoDjCandidateLike {
 }
 
 /**
+ * Normalizes a track title/filename so duplicates across extensions, folders,
+ * case/accents, or "(1)" / "(copia)" suffixes resolve to the same canonical key.
+ */
+export function normalizeTrackNameKey(name: string | null | undefined): string {
+  if (!name) return '';
+  let clean = name.trim();
+  // Strip common audio/video extensions
+  clean = clean.replace(
+    /\.(mp3|wav|ogg|oga|m4a|m4b|aac|flac|opus|wma|aiff|aif|alac|mp2|amr|ac3|dts|ape|wv|caf|mp4|webm|mkv|mov|avi|m4v|flv|3gp)$/i,
+    ''
+  );
+  // Strip trailing duplicate download/copy markers like " (1)", " [2]", " - Copia", " - Copy"
+  clean = clean
+    .replace(/\s*(?:\(\d+\)|\[\d+\]|[-–_]\s*(?:copia|copy)(?:\s*\d+)?)\s*$/i, '')
+    .trim();
+  // Remove diacritics, lowercase, normalize separators & spacing
+  clean = clean
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[_\s]+/g, ' ')
+    .trim();
+  return clean;
+}
+
+/**
  * Picks the smartest next song from a folder for Auto DJ:
- * avoids repeats until the whole folder has played, picks the closest
- * beatmatch-compatible BPM, and uses Camelot harmonic key compatibility as a tie-breaker.
+ * avoids repeats (both by track ID and by normalized track name) until all
+ * unique-named tracks in the folder have played, picks the closest beatmatch-
+ * compatible BPM, and uses Camelot harmonic key compatibility as a tie-breaker.
  */
 export function pickNextAutoDjCandidate<T extends AutoDjCandidateLike>(
   pool: T[],
   options: {
     currentId?: string | null;
+    currentName?: string | null;
     excludeId?: string | null;
+    excludeName?: string | null;
     outgoingBpm?: number | null;
     outgoingKey?: string | null;
     playedIds?: Set<string>;
+    playedNames?: Set<string>;
   }
 ): { item: T; sync: TempoSyncResult; resetCycle: boolean } | null {
   if (!pool || pool.length === 0) return null;
 
-  const { currentId, excludeId, outgoingBpm, outgoingKey, playedIds } = options;
+  const {
+    currentId,
+    currentName,
+    excludeId,
+    excludeName,
+    outgoingBpm,
+    outgoingKey,
+    playedIds,
+    playedNames,
+  } = options;
+
+  const normCurrent = normalizeTrackNameKey(currentName);
+  const normExclude = normalizeTrackNameKey(excludeName);
+
+  const isBlockedName = (candName: string, includePlayedHistory: boolean): boolean => {
+    const key = normalizeTrackNameKey(candName);
+    if (!key) return false;
+    if (normCurrent && key === normCurrent) return true;
+    if (normExclude && key === normExclude) return true;
+    if (includePlayedHistory && playedNames && playedNames.has(key)) return true;
+    return false;
+  };
 
   let unplayed = pool.filter(
     (item) =>
       item.id !== currentId &&
       item.id !== excludeId &&
-      !(playedIds && playedIds.has(item.id))
+      !(playedIds && playedIds.has(item.id)) &&
+      !isBlockedName(item.name, true)
   );
 
   let resetCycle = false;
   if (unplayed.length === 0) {
     resetCycle = true;
-    unplayed = pool.filter((item) => item.id !== currentId && item.id !== excludeId);
+    // Prefer any track with a DIFFERENT name from current & excluded tracks
+    unplayed = pool.filter(
+      (item) =>
+        item.id !== currentId &&
+        item.id !== excludeId &&
+        !isBlockedName(item.name, false)
+    );
+    if (unplayed.length === 0 && normCurrent) {
+      unplayed = pool.filter(
+        (item) =>
+          item.id !== currentId &&
+          normalizeTrackNameKey(item.name) !== normCurrent
+      );
+    }
+    if (unplayed.length === 0) {
+      unplayed = pool.filter((item) => item.id !== currentId && item.id !== excludeId);
+    }
     if (unplayed.length === 0) {
       unplayed = pool.filter((item) => item.id !== currentId);
     }
@@ -412,4 +480,3 @@ export function pickNextAutoDjCandidate<T extends AutoDjCandidateLike>(
     resetCycle,
   };
 }
-

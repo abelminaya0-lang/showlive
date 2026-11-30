@@ -1678,13 +1678,19 @@ class ShowLiveAudioEngine {
     const refKickScore = refBars[Math.floor(refBars.length / 2)] || 0;
     if (refKickScore < 0.008) return introBeatSec;
 
-    const maxSearchSec = Math.min(duration * 0.35, 32);
-    const kickThresh = refKickScore * 0.48;
+    const maxSearchSec = Math.min(duration * 0.36, 36);
+    const strongSingleThresh = refKickScore * 0.72;
+    const steadyThresh = refKickScore * 0.56;
+    const followThresh = refKickScore * 0.52;
     let k = Math.max(0, Math.ceil((introBeatSec - 0.05 - barOffsetSec) / barSec));
     while (true) {
       const tBar = barOffsetSec + k * barSec;
       if (tBar > maxSearchSec) break;
-      if (measureBarKickScore(tBar) >= kickThresh) {
+      const curScore = measureBarKickScore(tBar);
+      const nextBarAvailable = tBar + barSec < duration - barSec;
+      const nextScore = nextBarAvailable ? measureBarKickScore(tBar + barSec) : curScore;
+      // Lock onto Beat-1 of the solid beat drop (either strong single bar or two steady groove bars), skipping lonely intro tails
+      if (curScore >= strongSingleThresh || (curScore >= steadyThresh && nextScore >= followThresh)) {
         return Number(Math.max(0, tBar).toFixed(3));
       }
       k++;
@@ -1856,15 +1862,15 @@ class ShowLiveAudioEngine {
       return Math.max(0, durationSamples - Math.round(sr * 12));
     }
 
-    // Scan backwards from the end across the last 36 seconds in 50ms windows
-    const winSamples = Math.max(256, Math.round(sr * 0.05));
+    // Scan backwards from the end across the last 40 seconds in 100ms windows to avoid mixing into a beatless fade-out tail
+    const winSamples = Math.max(256, Math.round(sr * 0.1));
     const minScanSample = Math.max(
-      Math.round(durationSamples * 0.5),
-      durationSamples - Math.round(sr * 36)
+      Math.round(durationSamples * 0.55),
+      durationSamples - Math.round(sr * 40)
     );
-    const activeThresh = Math.max(0.015, bodyRms * 0.22);
+    const grooveActiveThresh = Math.max(0.022, bodyRms * 0.44);
 
-    let lastLoudEndSample = durationSamples;
+    let lastSolidGrooveEndSample = durationSamples;
     for (let pos = durationSamples - winSamples; pos >= minScanSample; pos -= winSamples) {
       let sq = 0;
       const stride = Math.max(1, Math.floor(winSamples / 64));
@@ -1875,24 +1881,28 @@ class ShowLiveAudioEngine {
         count++;
       }
       const rms = Math.sqrt(sq / Math.max(1, count));
-      if (rms >= activeThresh) {
-        lastLoudEndSample = pos + winSamples;
+      if (rms >= grooveActiveThresh) {
+        lastSolidGrooveEndSample = pos + winSamples;
         break;
       }
     }
 
-    // Ideal DJ outro point sits ~14s (or 7s on short clips) before trailing silence, snapped to 4-beat compás
-    const leadSec = durationSamples / sr < 45 ? 7 : 14;
+    // Start outro transition 4 bars (11..16s) before the beat drops into its exit tail, snapped to Beat-1 compás
+    const durSec = durationSamples / sr;
+    const leadSec =
+      durSec < 45
+        ? Math.max(5.0, Math.min(8.5, barSec * 2))
+        : Math.max(11.0, Math.min(16.5, barSec * 4));
     const rawOutroSec = Math.max(
-      (introSample / sr) + 4,
-      Math.min((durationSamples / sr) - 4, lastLoudEndSample / sr - leadSec)
+      introSample / sr + 4,
+      Math.min(durSec - 4, lastSolidGrooveEndSample / sr - leadSec)
     );
     const k = Math.round((rawOutroSec - barOffsetSec) / barSec);
     const snappedSec = barOffsetSec + k * barSec;
     const idealSample = Math.round(snappedSec * sr);
 
-    const minValid = Math.max(introSample + Math.round(sr * 4), Math.round(durationSamples * 0.52));
-    const maxValid = Math.max(minValid, durationSamples - Math.round(sr * 3.5));
+    const minValid = Math.max(introSample + Math.round(sr * 4), Math.round(durationSamples * 0.58));
+    const maxValid = Math.max(minValid, durationSamples - Math.round(sr * 4));
     return Math.max(minValid, Math.min(maxValid, idealSample));
   }
 

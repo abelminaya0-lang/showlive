@@ -109,18 +109,18 @@ const HardwareKnob: React.FC<HardwareKnobProps> = ({
           window.addEventListener('pointercancel', onUp);
         }}
         title={`${label}: ${value > 0 ? '+' : ''}${value}${unit} (Arrastra arriba/abajo, doble clic = centro)`}
-        className={`relative w-8 h-8 md:w-6 md:h-6 lg:w-[25px] lg:h-[25px] xl:w-8 xl:h-8 rounded-full bg-[#090A0E] p-[2px] flex items-center justify-center cursor-ns-resize group touch-none ${ringStyles}`}
+        className={`relative w-8 h-8 md:w-[21px] md:h-[21px] lg:w-[22px] lg:h-[22px] xl:w-8 xl:h-8 rounded-full bg-[#090A0E] p-[2px] flex items-center justify-center cursor-ns-resize group touch-none ${ringStyles}`}
       >
         <div className="w-full h-full rounded-full bg-gradient-to-b from-[#2A2E39] via-[#1B1E26] to-[#12141A] border border-white/10 group-hover:border-white/30 transition-colors flex items-center justify-center">
           <div
-            className="w-full h-full flex items-start justify-center pt-[2.5px] xl:pt-[3px] pointer-events-none"
+            className="w-full h-full flex items-start justify-center pt-[2px] xl:pt-[3px] pointer-events-none"
             style={{ transform: `rotate(${angleDeg}deg)` }}
           >
-            <span className={`w-[2.5px] h-1.5 lg:h-2 xl:h-3 rounded-full ${pointerBg} shadow-[0_0_4px_rgba(255,255,255,0.7)]`} />
+            <span className={`w-[2px] xl:w-[2.5px] h-1.5 lg:h-1.5 xl:h-3 rounded-full ${pointerBg} shadow-[0_0_4px_rgba(255,255,255,0.7)]`} />
           </div>
         </div>
       </div>
-      <span className="text-[7.5px] lg:text-[8px] xl:text-[10px] font-bold text-slate-300 uppercase leading-none tracking-wider">
+      <span className="text-[7px] lg:text-[7px] xl:text-[10px] font-bold text-slate-300 uppercase leading-none tracking-wider">
         {label}
       </span>
     </div>
@@ -147,7 +147,7 @@ const TwinRailFader: React.FC<TwinRailFaderProps> = ({
       className={`relative flex items-center justify-center cursor-ns-resize select-none touch-none ${
         compactMobile
           ? 'w-12 flex-1 min-h-[84px] py-2'
-          : 'w-9 lg:w-10 xl:w-12 h-full min-h-[68px] lg:min-h-[76px] xl:min-h-[104px] max-h-[136px] xl:max-h-[144px] py-1 xl:py-2'
+          : 'w-9 lg:w-10 xl:w-12 h-full min-h-[54px] lg:min-h-[60px] xl:min-h-[104px] max-h-[136px] xl:max-h-[144px] py-0.5 xl:py-2'
       }`}
       onDoubleClick={() => onChange(1.0)}
       title={`${label}: ${Math.round((volume / 1.2) * 100)}% (Doble clic = 100%)`}
@@ -303,7 +303,7 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
         aria-valuemin={-1}
         aria-valuemax={1}
         aria-valuenow={mixer.crossfader}
-        className="relative flex-1 h-9 md:h-7 lg:h-8 xl:h-10 flex items-center cursor-ew-resize touch-none"
+        className="relative flex-1 h-9 md:h-6 lg:h-6 xl:h-10 flex items-center cursor-ew-resize touch-none"
         onDoubleClick={() => onChangeCrossfader(0)}
         title="Crossfader (Doble clic para centrar)"
         onPointerDown={(e) => {
@@ -378,62 +378,65 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
       <div className="studio-tricolor-bar absolute top-0 inset-x-0 h-[3px] pointer-events-none" />
 
       {/* DESKTOP & TABLET TOP UTILITY ROW (md+) */}
-      <div className="hidden md:flex items-center gap-1 xl:gap-1.5 w-full mb-1 pt-0.5">
-        <button
-          type="button"
-          onClick={onFocusFiles}
-          className="flex items-center justify-center gap-1 px-1.5 xl:px-2 py-1 rounded border border-[#22D3EE]/50 bg-[#0A0B0F] hover:bg-[#161922] text-[#22D3EE] hover:text-white text-[9px] xl:text-[10px] font-bold tracking-wider cursor-pointer transition-colors whitespace-nowrap"
-          title="Ir a Biblioteca de Archivos"
-        >
-          <FolderOpen className="w-3 h-3" />
-          <span>FILES</span>
-        </button>
+      <div className="hidden md:flex flex-col gap-0.5 xl:gap-1 w-full mb-0.5 xl:mb-1 pt-0.5 shrink-0">
+        <div className="flex items-center gap-1 xl:gap-1.5 w-full">
+          <button
+            type="button"
+            onClick={onFocusFiles}
+            className="flex items-center justify-center gap-1 px-1.5 xl:px-2 py-0.5 xl:py-1 rounded border border-[#22D3EE]/50 bg-[#0A0B0F] hover:bg-[#161922] text-[#22D3EE] hover:text-white text-[9px] xl:text-[10px] font-bold tracking-wider cursor-pointer transition-colors whitespace-nowrap"
+            title="Ir a Biblioteca de Archivos"
+          >
+            <FolderOpen className="w-3 h-3" />
+            <span>FILES</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={onToggleAutoMix}
-          className={`flex-1 flex items-center justify-center gap-1 py-1 rounded border text-[9px] xl:text-[10px] font-extrabold tracking-wider cursor-pointer transition-all whitespace-nowrap ${
-            mixer.autoMixEnabled
-              ? autoDjStatus?.phase &&
-                autoDjStatus.phase !== 'idle' &&
-                autoDjStatus.phase !== 'standby'
-                ? 'border-[#34D399] bg-[#34D399] text-[#090A0E] shadow-[0_0_16px_rgba(52,211,153,0.65)] animate-pulse'
-                : 'border-[#FACC15] bg-[#FACC15] text-[#090A0E] shadow-[0_0_14px_rgba(250,204,21,0.5)]'
-              : 'border-white/20 bg-[#0A0B0F] hover:border-[#FACC15]/60 text-slate-200 hover:text-white'
-          }`}
-          title="Auto DJ: selecciona temas de tu carpeta, adapta los BPM y mezcla con EQ Bass-Swap + Filtro en automático"
-        >
-          <Disc3
-            className={`w-3 h-3 ${mixer.autoMixEnabled ? 'animate-spin' : ''}`}
-            style={{ animationDuration: '2.5s' }}
-          />
-          <span>
-            {!mixer.autoMixEnabled
-              ? 'AUTO DJ'
-              : autoDjStatus?.phase === 'cueing'
-              ? 'COMPÁS SYNC'
-              : autoDjStatus?.phase === 'bass-swap'
-              ? 'BASS SWAP'
-              : autoDjStatus?.phase === 'blending'
-              ? 'MEZCLANDO'
-              : autoDjStatus?.phase === 'gliding'
-              ? 'BPM LOCK'
-              : 'AUTO DJ ON'}
-          </span>
-        </button>
+          <button
+            type="button"
+            onClick={onToggleAutoMix}
+            className={`flex-1 flex items-center justify-center gap-1 py-0.5 xl:py-1 rounded border text-[9px] xl:text-[10px] font-extrabold tracking-wider cursor-pointer transition-all whitespace-nowrap ${
+              mixer.autoMixEnabled
+                ? autoDjStatus?.phase &&
+                  autoDjStatus.phase !== 'idle' &&
+                  autoDjStatus.phase !== 'standby'
+                  ? 'border-[#34D399] bg-[#34D399] text-[#090A0E] shadow-[0_0_16px_rgba(52,211,153,0.65)] animate-pulse'
+                  : 'border-[#FACC15] bg-[#FACC15] text-[#090A0E] shadow-[0_0_14px_rgba(250,204,21,0.5)]'
+                : 'border-white/20 bg-[#0A0B0F] hover:border-[#FACC15]/60 text-slate-200 hover:text-white'
+            }`}
+            title="Auto DJ: toca cada tema completo, cuadra BPM + golpe y mezcla al final sin cortes"
+          >
+            <Disc3
+              className={`w-3 h-3 ${mixer.autoMixEnabled ? 'animate-spin' : ''}`}
+              style={{ animationDuration: '2.5s' }}
+            />
+            <span>
+              {!mixer.autoMixEnabled
+                ? 'AUTO DJ'
+                : autoDjStatus?.phase === 'cueing'
+                ? 'COMPÁS SYNC'
+                : autoDjStatus?.phase === 'bass-swap'
+                ? 'BASS SWAP'
+                : autoDjStatus?.phase === 'blending'
+                ? 'MEZCLANDO'
+                : autoDjStatus?.phase === 'gliding'
+                ? 'BPM LOCK'
+                : 'AUTO DJ ON'}
+            </span>
+          </button>
+        </div>
 
         <button
           type="button"
           onClick={onManualCrossfadeNow}
-          className="px-1.5 xl:px-2 py-1 rounded border border-[#EC287B]/60 bg-[#0A0B0F] hover:bg-[#EC287B]/20 text-[#EC287B] hover:text-white text-[9px] xl:text-[10px] font-bold cursor-pointer transition-colors"
-          title="Hacer mezcla DJ automática al otro Deck ahora (Beatmatch + Bass Swap)"
+          className="w-full h-[18px] xl:h-[24px] px-2 rounded border border-[#EC287B]/75 bg-[#EC287B]/15 hover:bg-[#EC287B] text-[#F472B6] hover:text-white text-[9px] xl:text-[10px] font-extrabold tracking-wide flex items-center justify-center gap-1.5 cursor-pointer transition-all shadow-[0_0_10px_rgba(236,40,123,0.18)] whitespace-nowrap"
+          title="Mezclar Ahora manualmente o acelerar la transición en curso cuadrando el golpe y BPM"
         >
-          <ArrowLeftRight className="w-3 h-3" />
+          <ArrowLeftRight className="w-3 h-3 shrink-0" />
+          <span>Mezclar Ahora</span>
         </button>
       </div>
 
       {/* DESKTOP & TABLET 4-COLUMN HARDWARE MIXER (md+) */}
-      <div className="hidden md:flex flex-1 min-h-0 items-center justify-between gap-0.5 xl:gap-1 px-1 py-0.5 xl:py-1 rounded-md bg-[#0A0B0F]/90 border border-white/10">
+      <div className="hidden md:flex flex-1 min-h-0 overflow-hidden items-center justify-between gap-0.5 xl:gap-1 px-1 py-0.5 xl:py-1 rounded-md bg-[#0A0B0F]/90 border border-white/10">
         <div className="flex flex-col items-center justify-between h-full py-0.5 xl:py-1">
           <HardwareKnob
             label="mid"
@@ -594,7 +597,7 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
         </div>
 
         {/* Center Action Column: FILES + AUTOMIX + Mix Now */}
-        <div className="w-[48px] shrink-0 flex flex-col items-center justify-start gap-1.5 pt-1 border-x border-white/10 px-1">
+        <div className="w-[54px] shrink-0 flex flex-col items-center justify-start gap-1.5 pt-1 border-x border-white/10 px-1">
           <button
             type="button"
             onClick={onFocusFiles}
@@ -624,10 +627,11 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
           <button
             type="button"
             onClick={onManualCrossfadeNow}
-            className="w-full py-1.5 rounded border border-[#EC287B]/55 bg-[#12151E] text-[#EC287B] flex items-center justify-center cursor-pointer"
-            title="Mezclar como DJ al otro Deck ahora"
+            className="w-full py-1.5 px-0.5 rounded border border-[#EC287B]/75 bg-[#EC287B]/20 hover:bg-[#EC287B] text-[#F472B6] hover:text-white flex flex-col items-center justify-center gap-0.5 cursor-pointer text-[7.5px] font-extrabold leading-tight text-center"
+            title="Mezclar Ahora manualmente al otro Deck"
           >
             <ArrowLeftRight className="w-3.5 h-3.5" />
+            <span>Mezclar Ahora</span>
           </button>
         </div>
 

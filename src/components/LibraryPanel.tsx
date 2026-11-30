@@ -711,11 +711,11 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                       className={`px-2 py-0.5 rounded border text-[10px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
                         autoDjStatus.mixStyle !== 'outro'
                           ? 'bg-[#FACC15]/15 border-[#FACC15]/60 text-[#FACC15]'
-                          : 'bg-[#141720] border-white/15 text-slate-300'
+                          : 'bg-[#34D399]/15 border-[#34D399]/60 text-[#34D399]'
                       }`}
-                      title="Cambiar punto automático de mezcla: en el Coro o al Final de la canción"
+                      title="Cambiar punto automático de mezcla: al Final (canción completa) o en el Coro"
                     >
-                      {autoDjStatus.mixStyle === 'outro' ? 'Modo: Final' : 'Modo: Coro'}
+                      {autoDjStatus.mixStyle === 'outro' ? 'Modo: Completa' : 'Modo: Coro'}
                     </button>
                   )}
                   {onManualCrossfadeNow && (
@@ -724,7 +724,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                       onClick={onManualCrossfadeNow}
                       className="px-2 py-0.5 rounded bg-[#EC287B] hover:bg-[#F43F8E] text-white text-[10px] font-extrabold cursor-pointer whitespace-nowrap"
                     >
-                      Mezclar Ya
+                      Mezclar Ahora
                     </button>
                   )}
                   {onSkipAutoDjNext && (
@@ -960,10 +960,10 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                     className={`px-2.5 py-1 rounded border text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
                       autoDjStatus?.mixStyle !== 'outro'
                         ? 'bg-[#FACC15]/15 border-[#FACC15]/60 text-[#FACC15]'
-                        : 'bg-[#141720] border-white/15 text-slate-300'
+                        : 'bg-[#34D399]/15 border-[#34D399]/60 text-[#34D399]'
                     }`}
                   >
-                    {autoDjStatus?.mixStyle === 'outro' ? 'Mezcla: Final' : 'Mezcla: Coro'}
+                    {autoDjStatus?.mixStyle === 'outro' ? 'Mezcla: Completa' : 'Mezcla: Coro'}
                   </button>
                 )}
                 {autoDjStatus?.enabled && onManualCrossfadeNow && (
@@ -972,7 +972,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                     onClick={onManualCrossfadeNow}
                     className="px-2.5 py-1 rounded bg-[#EC287B] hover:bg-[#F43F8E] text-white text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
                   >
-                    Mezclar Ya
+                    Mezclar Ahora
                   </button>
                 )}
               </div>
@@ -1574,10 +1574,10 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                             className={`px-2 py-0.5 rounded border text-[10px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
                               autoDjStatus.mixStyle !== 'outro'
                                 ? 'bg-[#FACC15]/15 border-[#FACC15]/60 text-[#FACC15]'
-                                : 'bg-[#141720] border-white/15 text-slate-300'
+                                : 'bg-[#34D399]/15 border-[#34D399]/60 text-[#34D399]'
                             }`}
                           >
-                            {autoDjStatus.mixStyle === 'outro' ? 'Final' : 'Coro'}
+                            {autoDjStatus.mixStyle === 'outro' ? 'Completa' : 'Coro'}
                           </button>
                         )}
                         {onManualCrossfadeNow && (
@@ -1586,7 +1586,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                             onClick={onManualCrossfadeNow}
                             className="px-2 py-0.5 rounded bg-[#EC287B] hover:bg-[#F43F8E] text-white text-[10px] font-extrabold cursor-pointer whitespace-nowrap"
                           >
-                            Mezclar Ya
+                            Mezclar Ahora
                           </button>
                         )}
                         {onSkipAutoDjNext && (
