@@ -4,7 +4,7 @@ export type StemMode = 'full' | 'instrumental' | 'vocals' | 'drums_bass';
 export type TriggerMode = 'one-shot' | 'poly' | 'gate' | 'loop';
 export type PadLoopMode = 'inherit' | 'oneshot' | 'loop';
 export type WorkspaceMode = 'mixer' | 'pads';
-export type LibraryTab = 'local' | 'youtube' | 'drive';
+export type LibraryTab = 'local' | 'youtube' | 'drive' | 'autodj';
 
 export interface DriveMusicFile {
   id: string;
@@ -81,7 +81,7 @@ export interface DeckState {
   showLyricsOverlay: boolean;
 }
 
-export type AutoDjSourceType = 'all-local' | 'playlist' | 'drive';
+export type AutoDjSourceType = 'all-local' | 'playlist' | 'drive' | 'queue';
 export type AutoDjMixStyle = 'coro' | 'outro';
 export type AutoDjPhase =
   | 'idle'
@@ -108,6 +108,7 @@ export interface AutoDjStatus {
   suggestedMixInSec?: number | null;
   playedCount: number;
   totalCount: number;
+  queueCount?: number;
 }
 
 export interface ChannelEqState {

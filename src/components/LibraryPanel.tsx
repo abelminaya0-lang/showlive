@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeftRight,
+  ArrowUp,
   ArrowUpDown,
   Check,
   Disc3,
@@ -9,6 +11,7 @@ import {
   FolderPlus,
   HardDrive,
   Library,
+  ListMusic,
   Loader2,
   Music,
   PlayCircle,
@@ -51,8 +54,14 @@ interface LibraryPanelProps {
   onOpenAiLyrics: (track: TrackItem) => void;
   onOpenStemModal: () => void;
   onExportTrackOrShow: (track: TrackItem) => void;
-  // Auto DJ Session Controls
+  // Auto DJ Session & Queue Controls
   autoDjStatus?: AutoDjStatus;
+  autoDjQueueIds?: string[];
+  onAddTracksToAutoDjQueue?: (trackIds: string[]) => void;
+  onToggleTrackInAutoDjQueue?: (trackId: string) => void;
+  onMoveAutoDjQueueItem?: (trackId: string, direction: 'up' | 'down') => void;
+  onClearAutoDjQueue?: () => void;
+  computeMixOutSec?: (track: TrackItem) => number;
   onStartAutoDjSession?: (options: {
     sourceType: AutoDjSourceType;
     playlistId?: string | null;
@@ -86,8 +95,8 @@ interface LibraryPanelProps {
   onLoadMoreDrive: () => void;
   onSelectDriveFolder: (folderId: string | null) => void;
   onLoadDriveFileToDeck: (file: DriveMusicFile, deck: DeckId) => void;
-  deckAStatus?: { isPlaying: boolean; trackName: string | null; bpm: number | null };
-  deckBStatus?: { isPlaying: boolean; trackName: string | null; bpm: number | null };
+  deckAStatus?: { isPlaying: boolean; trackId?: string | null; trackName: string | null; bpm: number | null };
+  deckBStatus?: { isPlaying: boolean; trackId?: string | null; trackName: string | null; bpm: number | null };
 }
 
 const QUICK_KARAOKE_QUERIES = [
@@ -115,6 +124,12 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
   onOpenStemModal,
   onExportTrackOrShow,
   autoDjStatus,
+  autoDjQueueIds = [],
+  onAddTracksToAutoDjQueue,
+  onToggleTrackInAutoDjQueue,
+  onMoveAutoDjQueueItem,
+  onClearAutoDjQueue,
+  computeMixOutSec,
   onStartAutoDjSession,
   onStopAutoDj,
   onManualCrossfadeNow,
@@ -265,6 +280,22 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
     return matchesPlaylist && matchesSearch;
   });
 
+  const autoDjQueueSet = useMemo(() => new Set(autoDjQueueIds), [autoDjQueueIds]);
+
+  const queuedTracks = useMemo(() => {
+    const mapById = new Map(tracks.map((t) => [t.id, t]));
+    return autoDjQueueIds
+      .map((id) => mapById.get(id))
+      .filter((t): t is TrackItem => Boolean(t));
+  }, [autoDjQueueIds, tracks]);
+
+  const formatMmSs = (sec: number) => {
+    const safe = Math.max(0, Math.round(sec));
+    const m = Math.floor(safe / 60);
+    const s = (safe % 60).toString().padStart(2, '0');
+    return `${m}:${s}`;
+  };
+
   const handleCreatePlaylistSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newPlaylistName.trim()) return;
@@ -334,6 +365,27 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
             >
               <Library className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">Local Tracks</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectTab('autodj')}
+              className={`flex-1 md:flex-none min-h-[38px] md:min-h-0 flex items-center justify-center md:justify-between gap-1.5 md:gap-1.5 xl:gap-2 px-2.5 md:px-2 xl:px-2.5 py-2 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                activeTab === 'autodj'
+                  ? 'bg-[#141720] border-2 border-[#FACC15] text-[#FACC15] shadow-[0_0_12px_rgba(250,204,21,0.22)]'
+                  : 'text-slate-300 hover:bg-white/5 border border-transparent'
+              }`}
+              title="Lista ordenada de Auto DJ (BPM cuadrado y bajada suave)"
+            >
+              <span className="flex items-center gap-1.5 min-w-0">
+                <ListMusic className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Lista Auto DJ</span>
+              </span>
+              {queuedTracks.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded bg-[#FACC15] text-[#090A0E] text-[10px] font-extrabold font-mono-tabular shrink-0">
+                  {queuedTracks.length}
+                </span>
+              )}
             </button>
 
             <button
@@ -555,7 +607,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                           ? 'bg-[#34D399] border-[#34D399] text-[#090A0E] shadow-[0_0_12px_rgba(52,211,153,0.45)]'
                           : 'bg-[#0A0B0F] hover:bg-[#34D399]/15 border-[#34D399]/65 text-[#34D399]'
                       }`}
-                      title={`Iniciar sesión Auto DJ mezclando automáticamente los temas de "${folderName}" con adaptación de BPM y Bass Swap`}
+                      title={`Iniciar sesión Auto DJ mezclando automáticamente los temas de "${folderName}" con adaptación de BPM y bajada suave`}
                     >
                       <Disc3
                         className={`w-3.5 h-3.5 ${isCurrentSessionActive ? 'animate-spin' : ''}`}
@@ -567,6 +619,21 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                     </button>
                   );
                 })()}
+
+                {onAddTracksToAutoDjQueue && visibleTracks.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAddTracksToAutoDjQueue(visibleTracks.map((t) => t.id));
+                      onSelectTab('autodj');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 md:px-2.5 md:py-1 rounded bg-[#0A0B0F] hover:bg-[#FACC15]/15 border border-[#FACC15]/65 text-xs font-extrabold text-[#FACC15] cursor-pointer transition-colors whitespace-nowrap"
+                    title="Añadir estas canciones a tu Lista Auto DJ para ordenar y mezclar"
+                  >
+                    <ListMusic className="w-3.5 h-3.5" />
+                    <span>+ Lista DJ</span>
+                  </button>
+                )}
 
                 {tracks.length > 0 && (
                   <button
@@ -760,11 +827,30 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                       </div>
                     </div>
 
-                    <div className="md:col-span-5 lg:col-span-4 xl:col-span-3 flex items-center justify-end gap-2 md:gap-1 xl:gap-1.5">
+                    <div className="md:col-span-5 lg:col-span-4 xl:col-span-3 flex items-center justify-end gap-1.5 md:gap-1 xl:gap-1.5">
+                      {onToggleTrackInAutoDjQueue && (() => {
+                        const inQueue = autoDjQueueSet.has(track.id);
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => onToggleTrackInAutoDjQueue(track.id)}
+                            className={`h-9 md:h-7 px-2 rounded-lg md:rounded border text-[11px] md:text-[10px] font-extrabold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                              inQueue
+                                ? 'bg-[#FACC15] border-[#FACC15] text-[#090A0E]'
+                                : 'bg-[#0A0B0F] hover:bg-[#FACC15]/15 border-[#FACC15]/55 text-[#FACC15]'
+                            }`}
+                            title={inQueue ? 'Quitar de Lista Auto DJ' : 'Añadir a Lista Auto DJ'}
+                          >
+                            {inQueue ? <Check className="w-3 h-3 stroke-[3]" /> : <Plus className="w-3 h-3" />}
+                            <span>Cola</span>
+                          </button>
+                        );
+                      })()}
+
                       <button
                         type="button"
                         onClick={() => onExportTrackOrShow(track)}
-                        className="w-10 h-9 md:w-7 md:h-7 rounded-lg md:rounded bg-[#141824] hover:bg-[#1E2436] border border-white/15 md:border-white/10 text-slate-300 flex items-center justify-center cursor-pointer"
+                        className="w-9 h-9 md:w-7 md:h-7 rounded-lg md:rounded bg-[#141824] hover:bg-[#1E2436] border border-white/15 md:border-white/10 text-slate-300 flex items-center justify-center cursor-pointer"
                         title="Descargar letra / exportar preset .djlurivera"
                       >
                         <Download className="w-4 h-4 md:w-3.5 md:h-3.5" />
@@ -791,7 +877,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => onDeleteTrack(track.id)}
-                        className="w-10 h-9 md:w-7 md:h-7 rounded-lg md:rounded bg-[#141720] hover:bg-red-600/25 border border-white/15 md:border-white/10 hover:border-red-500/50 text-slate-400 hover:text-red-400 flex items-center justify-center transition-colors cursor-pointer"
+                        className="w-9 h-9 md:w-7 md:h-7 rounded-lg md:rounded bg-[#141720] hover:bg-red-600/25 border border-white/15 md:border-white/10 hover:border-red-500/50 text-slate-400 hover:text-red-400 flex items-center justify-center transition-colors cursor-pointer"
                         title="Eliminar pista"
                       >
                         <Trash2 className="w-4 h-4 md:w-3.5 md:h-3.5" />
@@ -802,6 +888,260 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
               )}
             </div>
           </>
+        ) : activeTab === 'autodj' ? (
+          /* ORDERED AUTO DJ QUEUE VIEW */
+          <div className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden bg-[#0C0D12]">
+            <div className="px-3 md:px-4 py-2 border-b border-white/10 bg-[#101218] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <ListMusic className="w-4 h-4 text-[#FACC15] shrink-0" />
+                <h2 className="font-display text-sm font-extrabold text-[#FACC15] whitespace-nowrap">
+                  Lista Auto DJ ({queuedTracks.length})
+                </h2>
+
+                {onStartAutoDjSession && queuedTracks.length > 0 && (() => {
+                  const isQueueActive =
+                    Boolean(autoDjStatus?.enabled) && autoDjStatus?.sourceType === 'queue';
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isQueueActive) {
+                          onStopAutoDj?.();
+                        } else {
+                          onStartAutoDjSession({
+                            sourceType: 'queue',
+                            label: 'Lista Auto DJ',
+                          });
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded border text-xs font-extrabold cursor-pointer transition-all whitespace-nowrap ${
+                        isQueueActive
+                          ? 'bg-[#34D399] border-[#34D399] text-[#090A0E] shadow-[0_0_12px_rgba(52,211,153,0.45)]'
+                          : 'bg-[#34D399]/15 hover:bg-[#34D399] border-[#34D399] text-[#34D399] hover:text-[#090A0E]'
+                      }`}
+                    >
+                      <Disc3
+                        className={`w-3.5 h-3.5 ${isQueueActive ? 'animate-spin' : ''}`}
+                        style={{ animationDuration: '2.5s' }}
+                      />
+                      <span>{isQueueActive ? 'Auto DJ Lista ON' : 'Mezclar Lista Ahora'}</span>
+                    </button>
+                  );
+                })()}
+
+                {onAddTracksToAutoDjQueue && tracks.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onAddTracksToAutoDjQueue(tracks.map((t) => t.id))}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0A0B0F] hover:bg-[#22D3EE]/15 border border-[#22D3EE]/55 text-xs font-bold text-[#22D3EE] cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Añadir Todas ({tracks.length})</span>
+                  </button>
+                )}
+
+                {onClearAutoDjQueue && queuedTracks.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onClearAutoDjQueue}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0A0B0F] hover:bg-red-500/20 border border-white/15 hover:border-red-500/50 text-xs font-medium text-slate-300 hover:text-red-300 cursor-pointer whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Limpiar Lista</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {onToggleAutoDjMixStyle && (
+                  <button
+                    type="button"
+                    onClick={onToggleAutoDjMixStyle}
+                    className={`px-2.5 py-1 rounded border text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
+                      autoDjStatus?.mixStyle !== 'outro'
+                        ? 'bg-[#FACC15]/15 border-[#FACC15]/60 text-[#FACC15]'
+                        : 'bg-[#141720] border-white/15 text-slate-300'
+                    }`}
+                  >
+                    {autoDjStatus?.mixStyle === 'outro' ? 'Mezcla: Final' : 'Mezcla: Coro'}
+                  </button>
+                )}
+                {autoDjStatus?.enabled && onManualCrossfadeNow && (
+                  <button
+                    type="button"
+                    onClick={onManualCrossfadeNow}
+                    className="px-2.5 py-1 rounded bg-[#EC287B] hover:bg-[#F43F8E] text-white text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
+                  >
+                    Mezclar Ya
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="px-3 md:px-4 py-1.5 border-b border-white/10 bg-[#091314] text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <strong className="text-[#34D399]">Auto DJ Preciso:</strong> 1) Cuadra BPM y Beat-1 · 2) Baja el volumen de salida poco a poco sin cortes · 3) Entra en el punto automático.
+              </span>
+              {autoDjStatus?.enabled && autoDjStatus.syncModeLabel && (
+                <span className="px-2 py-0.5 rounded bg-[#FACC15]/15 border border-[#FACC15]/40 text-[#FACC15] font-mono-tabular font-bold text-[10px] shrink-0">
+                  {autoDjStatus.syncModeLabel}
+                </span>
+              )}
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-white/5 bg-[#0C0D12]">
+              {queuedTracks.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center p-6 text-center">
+                  <div className="w-11 h-11 rounded-full bg-[#141720] border-2 border-[#FACC15]/65 flex items-center justify-center mb-3">
+                    <ListMusic className="w-5 h-5 text-[#FACC15]" />
+                  </div>
+                  <p className="text-sm font-bold text-white">
+                    Tu Lista Auto DJ está vacía
+                  </p>
+                  <p className="text-xs text-slate-400 mt-1 max-w-md">
+                    Añade canciones desde tu biblioteca con el botón <strong className="text-[#FACC15]">+ Cola</strong> o <strong className="text-[#FACC15]">+ Lista DJ</strong> para que se mezclen en orden con BPM cuadrado y bajada gradual de volumen.
+                  </p>
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    {tracks.length > 0 && onAddTracksToAutoDjQueue ? (
+                      <button
+                        type="button"
+                        onClick={() => onAddTracksToAutoDjQueue(tracks.map((t) => t.id))}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#FACC15] hover:bg-[#FDE047] text-[#090A0E] text-xs font-extrabold cursor-pointer transition-colors"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>Añadir todas mis canciones ({tracks.length})</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onSelectTab('local')}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#141720] hover:bg-[#1C212E] border border-[#22D3EE]/60 text-[#22D3EE] text-xs font-bold cursor-pointer transition-colors"
+                      >
+                        <Library className="w-4 h-4" />
+                        <span>Ir a Música Local</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                queuedTracks.map((track, idx) => {
+                  const isDeckA = deckAStatus?.trackId === track.id;
+                  const isDeckB = deckBStatus?.trackId === track.id;
+                  const isNextUp =
+                    autoDjStatus?.nextTrackName && autoDjStatus.nextTrackName === track.name;
+                  const mixSec = computeMixOutSec
+                    ? computeMixOutSec(track)
+                    : track.coroMixOutSec ?? track.outroStartSec ?? Math.round((track.durationSec || 180) * 0.72);
+                  return (
+                    <div
+                      key={track.id}
+                      className={`flex items-center justify-between gap-2 px-3 md:px-4 py-2 hover:bg-white/[0.03] transition-colors ${
+                        isDeckA
+                          ? 'bg-[#22D3EE]/[0.06]'
+                          : isDeckB
+                          ? 'bg-[#EC287B]/[0.06]'
+                          : isNextUp
+                          ? 'bg-[#FACC15]/[0.05]'
+                          : ''
+                      }`}
+                    >
+                      <div className="min-w-0 flex items-center gap-2.5 flex-1">
+                        <span className="w-6 h-6 rounded bg-[#141720] border border-white/15 text-[11px] font-mono-tabular font-extrabold text-[#FACC15] flex items-center justify-center shrink-0">
+                          {idx + 1}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                            <span className="text-xs font-semibold text-slate-100 truncate">
+                              {track.name}
+                            </span>
+                            {isDeckA && (
+                              <span className="px-1.5 py-0.2 rounded bg-[#22D3EE] text-[#090A0E] text-[9px] font-extrabold shrink-0">
+                                {deckAStatus?.isPlaying ? 'EN VIVO A' : 'DECK A'}
+                              </span>
+                            )}
+                            {isDeckB && (
+                              <span className="px-1.5 py-0.2 rounded bg-[#EC287B] text-white text-[9px] font-extrabold shrink-0">
+                                {deckBStatus?.isPlaying ? 'EN VIVO B' : 'DECK B'}
+                              </span>
+                            )}
+                            {!isDeckA && !isDeckB && isNextUp && (
+                              <span className="px-1.5 py-0.2 rounded bg-[#34D399]/20 border border-[#34D399]/60 text-[#34D399] text-[9px] font-extrabold shrink-0">
+                                SIGUIENTE
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-slate-400 flex-wrap">
+                            <span className="px-1.5 py-0.2 rounded bg-[#FACC15]/10 border border-[#FACC15]/35 text-[#FACC15] font-mono-tabular font-bold">
+                              {track.bpm ? `${Math.round(track.bpm)} BPM` : 'Analizar BPM'}
+                            </span>
+                            {track.musicalKey && (
+                              <span className="px-1.5 py-0.2 rounded bg-white/5 border border-white/10 text-slate-300 font-mono-tabular">
+                                {track.musicalKey}
+                              </span>
+                            )}
+                            <span className="px-1.5 py-0.2 rounded bg-[#22D3EE]/12 border border-[#22D3EE]/35 text-[#67E8F9] font-mono-tabular font-bold">
+                              Mix auto: {formatMmSs(mixSec)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {onMoveAutoDjQueueItem && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => onMoveAutoDjQueueItem(track.id, 'up')}
+                              className="w-7 h-7 rounded bg-[#141720] hover:bg-white/10 disabled:opacity-30 border border-white/10 text-slate-300 flex items-center justify-center cursor-pointer"
+                              title="Subir en la lista"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === queuedTracks.length - 1}
+                              onClick={() => onMoveAutoDjQueueItem(track.id, 'down')}
+                              className="w-7 h-7 rounded bg-[#141720] hover:bg-white/10 disabled:opacity-30 border border-white/10 text-slate-300 flex items-center justify-center cursor-pointer"
+                              title="Bajar en la lista"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onLoadToDeck(track, 'A')}
+                          className="w-7 h-7 rounded bg-[#0A0B0F] hover:bg-[#22D3EE] border border-[#22D3EE]/70 text-[#22D3EE] hover:text-[#090A0E] text-[11px] font-extrabold flex items-center justify-center cursor-pointer transition-colors"
+                          title="Cargar en Deck A"
+                        >
+                          A
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onLoadToDeck(track, 'B')}
+                          className="w-7 h-7 rounded bg-[#0A0B0F] hover:bg-[#EC287B] border border-[#EC287B]/70 text-[#EC287B] hover:text-white text-[11px] font-extrabold flex items-center justify-center cursor-pointer transition-colors"
+                          title="Cargar en Deck B"
+                        >
+                          B
+                        </button>
+                        {onToggleTrackInAutoDjQueue && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleTrackInAutoDjQueue(track.id)}
+                            className="w-7 h-7 rounded bg-[#141720] hover:bg-red-600/25 border border-white/10 hover:border-red-500/50 text-slate-400 hover:text-red-400 flex items-center justify-center cursor-pointer transition-colors"
+                            title="Quitar de Lista Auto DJ"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
         ) : activeTab === 'youtube' ? (
           /* YOUTUBE KARAOKE SEARCH VIEW */
           <div className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden bg-[#0C0D12]">

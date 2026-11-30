@@ -681,21 +681,23 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
         </div>
       </div>
 
+      {/* Auto DJ Next Track + BPM Sync Readout (when active) */}
+      {mixer.autoMixEnabled && autoDjStatus?.nextTrackName && (
+        <div className="mt-0.5 flex items-center justify-between gap-1 px-1.5 py-0.5 rounded bg-[#091314] border border-[#34D399]/40 shrink-0">
+          <span className="text-[8px] font-bold text-[#34D399] truncate min-w-0">
+            Sig: {autoDjStatus.nextTrackName}
+          </span>
+          {autoDjStatus.syncModeLabel && (
+            <span className="text-[8px] font-mono-tabular font-bold text-[#FACC15] shrink-0">
+              {autoDjStatus.syncModeLabel}
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Real-Time Web Audio Master Spectrogram (Frequencies + Bass/Mid/Treble) */}
       <div className="relative mt-0.5 xl:mt-1 shrink-0">
         <MixerSpectrogram />
-        {mixer.autoMixEnabled && autoDjStatus?.nextTrackName && (
-          <div className="absolute top-0.5 inset-x-1 flex items-center justify-between gap-1 px-1.5 py-[1px] rounded bg-black/80 border border-[#34D399]/40 pointer-events-none">
-            <span className="text-[8px] font-bold text-[#34D399] truncate">
-              Sig: {autoDjStatus.nextTrackName}
-            </span>
-            {autoDjStatus.syncModeLabel && (
-              <span className="text-[8px] font-mono-tabular font-bold text-[#FACC15] shrink-0">
-                {autoDjStatus.syncModeLabel}
-              </span>
-            )}
-          </div>
-        )}
       </div>
 
       {/* Bottom Twin-Rail Hardware Crossfader */}

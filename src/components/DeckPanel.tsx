@@ -553,16 +553,20 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
           const isPlayed = x < playX;
           const alpha = isPlayed ? 0.38 : 0.95;
 
-          if (bass >= 0.56) {
-            ctx2d.fillStyle = `rgba(245, 158, 11, ${alpha})`;
-          } else if (bass >= 0.42) {
-            ctx2d.fillStyle = isDeckA
-              ? `rgba(34, 211, 238, ${alpha})`
-              : `rgba(251, 146, 60, ${alpha})`;
+          if (isDeckA) {
+            if (bass >= 0.72 && pk > 0.65) {
+              ctx2d.fillStyle = `rgba(245, 158, 11, ${alpha})`;
+            } else if (bass >= 0.45) {
+              ctx2d.fillStyle = `rgba(34, 211, 238, ${alpha})`;
+            } else {
+              ctx2d.fillStyle = `rgba(103, 232, 249, ${alpha})`;
+            }
           } else {
-            ctx2d.fillStyle = isDeckA
-              ? `rgba(103, 232, 249, ${alpha})`
-              : `rgba(56, 189, 248, ${alpha})`;
+            if (bass >= 0.42) {
+              ctx2d.fillStyle = `rgba(245, 158, 11, ${alpha})`;
+            } else {
+              ctx2d.fillStyle = `rgba(56, 189, 248, ${alpha})`;
+            }
           }
 
           const upH = Math.max(2, pk * maxUp);
@@ -635,6 +639,16 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
 
     let rafId = 0;
     const drawFrame = () => {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width > 20 && rect.height > 20) {
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const tw = Math.round(rect.width * dpr);
+        const th = Math.round(rect.height * dpr);
+        if (canvas.width !== tw || canvas.height !== th) {
+          canvas.width = tw;
+          canvas.height = th;
+        }
+      }
       const w = canvas.width;
       const h = canvas.height;
       ctx2d.clearRect(0, 0, w, h);
@@ -1086,11 +1100,11 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
         }`}
       >
         {/* ROW 1: Desktop & Tablet Pro Track Header Bar */}
-        <div className="hidden md:flex items-center justify-between gap-1.5 lg:gap-2 px-1.5 lg:px-2.5 py-1 bg-[#12151E] border-b border-white/10 z-20 shrink-0">
+        <div className="hidden md:flex items-center justify-between gap-1 lg:gap-1.5 xl:gap-2 px-1.5 lg:px-2 py-1 bg-[#12151E] border-b border-white/10 z-20 shrink-0">
           {/* Left: Mini Album Vinyl Square + DECK Badge + Title */}
-          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          <div className="flex items-center gap-1 lg:gap-1.5 min-w-0 flex-1">
             <div
-              className={`w-6 h-6 rounded border shrink-0 flex items-center justify-center overflow-hidden ${
+              className={`hidden lg:flex w-5 h-5 xl:w-6 xl:h-6 rounded border shrink-0 items-center justify-center overflow-hidden ${
                 isDeckA
                   ? 'bg-gradient-to-br from-[#7F1D1D] via-[#0F172A] to-[#083344] border-[#22D3EE]/60'
                   : 'bg-gradient-to-br from-[#7F1D1D] via-[#1C1917] to-[#451A03] border-[#F59E0B]/60'
@@ -1105,7 +1119,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
             </div>
 
             <span
-              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9.5px] lg:text-[10px] font-extrabold tracking-wide whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1 px-1 xl:px-1.5 py-0.5 rounded text-[9px] lg:text-[9.5px] xl:text-[10px] font-extrabold tracking-wide whitespace-nowrap shrink-0 ${
                 isDeckA ? 'bg-[#22D3EE] text-[#090A0E]' : 'bg-[#F59E0B] text-[#090A0E]'
               }`}
             >
@@ -1121,8 +1135,8 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
               <span>DECK {deck.id}</span>
             </span>
 
-            <div className="min-w-0 flex-1 leading-tight">
-              <p className="text-[11px] xl:text-xs font-bold text-slate-100 truncate">
+            <div className="min-w-[56px] flex-1 leading-tight">
+              <p className="text-[10.5px] xl:text-xs font-bold text-slate-100 truncate">
                 {deck.source === 'youtube'
                   ? deck.youtubeTitle || 'YouTube Karaoke'
                   : deck.track?.name || `Carga una pista en Deck ${deck.id}`}
@@ -1131,7 +1145,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
           </div>
 
           {/* Right: Quick icons + Big Tabular BPM + SYNC + Key + Remaining Time */}
-          <div className="flex items-center gap-1 lg:gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 xl:gap-1.5 shrink-0">
             {deck.track && deck.source === 'local' && (
               <>
                 {/* Large BPM Readout */}
@@ -1140,7 +1154,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                   onClick={() => {
                     if (isTempoSynced) onChangePlaybackRate?.(1);
                   }}
-                  className={`px-1.5 py-0.5 rounded bg-[#080A0F] border text-[11px] xl:text-xs font-mono-tabular font-extrabold whitespace-nowrap transition-colors ${
+                  className={`px-1 xl:px-1.5 py-0.5 rounded bg-[#080A0F] border text-[10px] xl:text-xs font-mono-tabular font-extrabold whitespace-nowrap transition-colors ${
                     isTempoSynced
                       ? 'border-[#34D399]/70 text-[#34D399] hover:text-white cursor-pointer'
                       : isDeckA
@@ -1164,7 +1178,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                   <button
                     type="button"
                     onClick={onSyncBpm}
-                    className={`px-1.5 py-0.5 rounded text-[9.5px] font-extrabold border transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`px-1 xl:px-1.5 py-0.5 rounded text-[9px] xl:text-[9.5px] font-extrabold border transition-colors cursor-pointer whitespace-nowrap ${
                       isTempoSynced
                         ? 'bg-[#34D399] border-[#34D399] text-[#090A0E] shadow-[0_0_8px_rgba(52,211,153,0.45)]'
                         : 'bg-[#080A0F] hover:bg-[#34D399]/20 border-[#34D399]/45 text-[#34D399]'
@@ -1182,7 +1196,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowKeyPicker((v) => !v)}
-                  className="hidden lg:inline-flex px-1.5 py-0.5 rounded bg-[#080A0F] border border-white/15 hover:border-[#22D3EE]/60 text-[10px] font-mono-tabular font-bold text-slate-200 cursor-pointer whitespace-nowrap"
+                  className="hidden xl:inline-flex px-1.5 py-0.5 rounded bg-[#080A0F] border border-white/15 hover:border-[#22D3EE]/60 text-[10px] font-mono-tabular font-bold text-slate-200 cursor-pointer whitespace-nowrap"
                   title="Cambiar tono original o nota musical del cantante"
                 >
                   {transposed.intl}
@@ -1191,7 +1205,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
             )}
 
             {/* Time remaining & elapsed */}
-            <span className="text-[10.5px] xl:text-xs font-mono-tabular font-bold text-slate-200 bg-[#080A0F] border border-white/10 rounded px-1.5 py-0.5 whitespace-nowrap">
+            <span className="hidden lg:inline-block text-[10px] xl:text-xs font-mono-tabular font-bold text-slate-200 bg-[#080A0F] border border-white/10 rounded px-1.5 py-0.5 whitespace-nowrap">
               {deck.duration > 0 ? `-${formatTime(remainingSec)}` : '0:00'}
             </span>
 
@@ -1201,7 +1215,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
               onClick={() =>
                 onChangeSource(deck.source === 'local' ? 'youtube' : 'local')
               }
-              className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-1 xl:px-1.5 py-0.5 rounded text-[9px] xl:text-[9.5px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
                 deck.source === 'local'
                   ? 'bg-[#0A0B0F] hover:bg-[#191D29] text-[#22D3EE] border-[#22D3EE]/50'
                   : 'bg-[#EC287B] hover:bg-[#F43F8E] text-white border-[#EC287B]'
@@ -1263,13 +1277,13 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
 
         {/* ROW 3: Viewport Body (Pro DJ Vinyl Jog + Stems + 8 Hot Cue Pads, OR Video / YouTube / Lyrics) */}
         <div className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden studio-wave-grid">
-          {/* Ending-Soon Red/Amber Blinking Light Warning Banner */}
+          {/* Ending-Soon Red/Amber Blinking Light Warning Banner (bottom corner on desktop so toolbar stays completely clear) */}
           {isEndingSoon && (
-            <div className="absolute top-1.5 inset-x-1.5 z-30 flex items-center justify-center pointer-events-none">
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-red-600/95 text-white shadow-[0_0_20px_rgba(239,68,68,0.85)] border border-yellow-300/70 animate-pulse">
-                <span className="w-2 h-2 rounded-full bg-yellow-300 studio-led-blink shrink-0" />
-                <AlertTriangle className="w-3 h-3 shrink-0" />
-                <span className="text-[9px] lg:text-[10px] font-extrabold tracking-wider uppercase text-center leading-tight">
+            <div className="absolute top-1.5 md:top-auto md:bottom-1.5 inset-x-1.5 md:inset-x-auto md:left-1.5 z-30 flex items-center justify-center md:justify-start pointer-events-none">
+              <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-600/95 text-white shadow-[0_0_16px_rgba(239,68,68,0.85)] border border-yellow-300/70 animate-pulse">
+                <span className="w-1.5 h-1.5 rounded-full bg-yellow-300 studio-led-blink shrink-0" />
+                <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                <span className="text-[8.5px] lg:text-[9px] font-extrabold tracking-wider uppercase leading-none">
                   PISTA POR TERMINAR
                 </span>
               </div>
@@ -1540,13 +1554,13 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                 {/* Right: Stems & Beat-Loop Strip + 2x4 Hot Cue Matrix */}
                 <div className="flex-1 min-w-0 h-full flex flex-col justify-between gap-1 lg:gap-1.5 min-h-0">
                   {/* Top Control Toolbar: Stems + Beat Loop + Letra IA */}
-                  <div className="flex items-center justify-between gap-1 shrink-0 overflow-x-auto no-scrollbar">
+                  <div className="flex items-center justify-between gap-0.5 xl:gap-1 shrink-0 overflow-hidden">
                     {/* Stems Trio */}
-                    <div className="flex items-center gap-0.5 lg:gap-1 shrink-0">
+                    <div className="flex items-center gap-0.5 xl:gap-1 shrink-0">
                       <button
                         type="button"
                         onClick={handleToggleVocalRemoval}
-                        className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] lg:text-[9.5px] font-extrabold border transition-all cursor-pointer whitespace-nowrap ${
+                        className={`inline-flex items-center gap-0.5 px-1 xl:px-1.5 py-0.5 rounded text-[8.5px] xl:text-[9.5px] font-extrabold border transition-all cursor-pointer whitespace-nowrap ${
                           isVocalRemoved
                             ? 'bg-[#FACC15] border-[#FACC15] text-[#090A0E] shadow-[0_0_8px_rgba(250,204,21,0.45)]'
                             : 'bg-[#10131C] hover:bg-[#191E2B] text-slate-200 border-white/15'
@@ -1557,8 +1571,11 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                             : 'Quitar voz en tiempo real para cantar sobre la pista'
                         }
                       >
-                        <MicOff className="w-2.5 h-2.5" />
-                        <span>{isVocalRemoved ? 'Sin Voz ON' : 'Quitar Voz'}</span>
+                        <MicOff className="w-2.5 h-2.5 shrink-0" />
+                        <span className="xl:hidden">{isVocalRemoved ? 'Sin Voz' : 'Sin Voz'}</span>
+                        <span className="hidden xl:inline">
+                          {isVocalRemoved ? 'Sin Voz ON' : 'Quitar Voz'}
+                        </span>
                       </button>
 
                       <button
@@ -1566,7 +1583,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                         onClick={() =>
                           onChangeStemMode(isRhythmOnly ? 'full' : 'drums_bass')
                         }
-                        className={`px-1.5 py-0.5 rounded text-[9px] lg:text-[9.5px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                        className={`px-1 xl:px-1.5 py-0.5 rounded text-[8.5px] xl:text-[9.5px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
                           isRhythmOnly
                             ? 'bg-[#22D3EE] border-[#22D3EE] text-[#090A0E]'
                             : 'bg-[#10131C] hover:bg-[#191E2B] text-slate-300 border-white/15'
@@ -1598,7 +1615,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                         type="button"
                         onClick={() => handleStepLoopBeats(-1)}
                         disabled={loopBeats === 1}
-                        className="px-1 py-0.5 text-[9px] font-bold text-slate-300 hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+                        className="px-1 py-0.5 text-[8.5px] xl:text-[9px] font-bold text-slate-300 hover:bg-white/10 disabled:opacity-35 cursor-pointer"
                         title="Reducir duración del Loop (1/2)"
                       >
                         ½
@@ -1606,7 +1623,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => handleToggleIntroLoop()}
-                        className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] lg:text-[9.5px] font-extrabold border-x border-white/10 transition-colors cursor-pointer whitespace-nowrap ${
+                        className={`inline-flex items-center gap-0.5 px-1 xl:px-1.5 py-0.5 text-[8.5px] xl:text-[9.5px] font-extrabold border-x border-white/10 transition-colors cursor-pointer whitespace-nowrap ${
                           introLoopActive
                             ? isDeckA
                               ? 'bg-[#22D3EE] text-[#090A0E]'
@@ -1615,14 +1632,14 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                         }`}
                         title={`Loop automático de ${loopBeats} tiempos`}
                       >
-                        <Repeat className="w-2.5 h-2.5" />
+                        <Repeat className="w-2.5 h-2.5 shrink-0" />
                         <span>{introLoopActive ? `${loopBeats}B ON` : `${loopBeats}B`}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => handleStepLoopBeats(1)}
                         disabled={loopBeats === 8}
-                        className="px-1 py-0.5 text-[9px] font-bold text-slate-300 hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+                        className="px-1 py-0.5 text-[8.5px] xl:text-[9px] font-bold text-slate-300 hover:bg-white/10 disabled:opacity-35 cursor-pointer"
                         title="Duplicar duración del Loop (2x)"
                       >
                         2x
@@ -1631,7 +1648,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => onCaptureIntroToPad(deck.id)}
-                          className="hidden lg:inline-flex px-1.5 py-0.5 text-[9px] font-extrabold border-l border-white/10 text-[#FACC15] hover:bg-[#FACC15]/15 cursor-pointer whitespace-nowrap"
+                          className="hidden xl:inline-flex px-1.5 py-0.5 text-[9px] font-extrabold border-l border-white/10 text-[#FACC15] hover:bg-[#FACC15]/15 cursor-pointer whitespace-nowrap"
                           title="Enviar primera cola base al Sampler"
                         >
                           →Pad
@@ -1644,7 +1661,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                       <button
                         type="button"
                         onClick={onToggleLyricsOverlay}
-                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#10131C] hover:bg-[#191E2B] border border-white/15 text-[9px] font-semibold text-slate-200 cursor-pointer shrink-0 whitespace-nowrap"
+                        className="inline-flex items-center gap-0.5 px-1 xl:px-1.5 py-0.5 rounded bg-[#10131C] hover:bg-[#191E2B] border border-white/15 text-[8.5px] xl:text-[9px] font-semibold text-slate-200 cursor-pointer shrink-0 whitespace-nowrap"
                       >
                         <Music className="w-2.5 h-2.5 text-[#EC287B]" />
                         <span>Letra</span>
@@ -1653,17 +1670,17 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                       <button
                         type="button"
                         onClick={onRequestAiLyrics}
-                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-purple-600/25 hover:bg-purple-600/45 border border-purple-400/40 text-[9px] font-semibold text-purple-100 cursor-pointer shrink-0 whitespace-nowrap"
+                        className="inline-flex items-center gap-0.5 px-1 xl:px-1.5 py-0.5 rounded bg-purple-600/25 hover:bg-purple-600/45 border border-purple-400/40 text-[8.5px] xl:text-[9px] font-semibold text-purple-100 cursor-pointer shrink-0 whitespace-nowrap"
                         title="Generar letra sincronizada con IA"
                       >
                         <Sparkles className="w-2.5 h-2.5" />
-                        <span className="hidden lg:inline">Letra IA</span>
+                        <span className="hidden xl:inline">Letra IA</span>
                       </button>
                     )}
                   </div>
 
                   {/* 2x4 (8-Pad) Hot Cue Matrix */}
-                  <div className="grid grid-cols-4 grid-rows-2 gap-1 lg:gap-1.5 flex-1 min-h-0">
+                  <div className="grid grid-cols-4 grid-rows-2 gap-1 xl:gap-1.5 flex-1 min-h-0">
                     {hotCues.map((cue, idx) => {
                       const isSet = cue !== null;
                       const padNumber = idx + 1;
@@ -1689,7 +1706,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                               e.preventDefault();
                               if (isSet) updateTrackHotCue(idx, null);
                             }}
-                            className={`w-full h-full min-h-[22px] rounded px-1.5 py-0.5 border flex items-center justify-between gap-1 transition-all cursor-pointer select-none overflow-hidden ${
+                            className={`w-full h-full min-h-[22px] rounded px-1 xl:px-1.5 py-0.5 border flex flex-col items-start justify-center xl:flex-row xl:items-center xl:justify-between gap-0.5 xl:gap-1 transition-all cursor-pointer select-none overflow-hidden ${
                               isDeckA
                                 ? isSet
                                   ? 'bg-[#125568] hover:bg-[#166A82] border-[#22D3EE] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_0_8px_rgba(34,211,238,0.28)]'
@@ -1704,9 +1721,9 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                                 : `Pad ${padNumber} vacío — Clic para guardar posición actual (${formatTime(deck.currentTime)})`
                             }
                           >
-                            <span className="inline-flex items-center gap-1 min-w-0">
+                            <span className="inline-flex items-center gap-1 min-w-0 max-w-full">
                               <span
-                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                className="hidden xl:inline-block w-1.5 h-1.5 rounded-full shrink-0"
                                 style={{
                                   backgroundColor: isSet
                                     ? cue.color
@@ -1715,12 +1732,12 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                                     : 'rgba(148,163,184,0.3)',
                                 }}
                               />
-                              <span className="text-[9px] lg:text-[9.5px] font-bold truncate">
+                              <span className="text-[8.5px] xl:text-[9.5px] font-bold truncate leading-tight">
                                 {isSet ? cue.label : `Cue ${padNumber}`}
                               </span>
                             </span>
                             {isSet && (
-                              <span className="text-[8.5px] font-mono-tabular opacity-85 shrink-0">
+                              <span className="text-[7.5px] xl:text-[8.5px] font-mono-tabular opacity-85 shrink-0 leading-none">
                                 {formatTime(cue.timeSec)}
                               </span>
                             )}
