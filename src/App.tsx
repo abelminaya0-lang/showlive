@@ -50,6 +50,7 @@ import {
   getDescendantFolderIds,
   listDriveFolders,
   listDriveMusicFiles,
+  orderNextDriveFolders,
   setCachedDriveTrackAnalysis,
   updateDriveMediaCacheEntry,
 } from './services/googleDriveService';
@@ -232,7 +233,8 @@ export default function App() {
     label: 'Todas las pistas',
   });
   const [autoDjPhase, setAutoDjPhase] = useState<AutoDjPhase>('idle');
-  const [autoDjMixStyle, setAutoDjMixStyle] = useState<AutoDjMixStyle>('outro');
+  const [autoDjMixStyle, setAutoDjMixStyle] = useState<AutoDjMixStyle>('coro');
+  const [cuePfl, setCuePfl] = useState<Record<DeckId, boolean>>({ A: false, B: false });
   const [autoDjQueueIds, setAutoDjQueueIds] = useState<string[]>([]);
   const [autoDjNextInfo, setAutoDjNextInfo] = useState<{
     name: string | null;
@@ -264,6 +266,8 @@ export default function App() {
   const autoTransitionDeckRef = useRef<DeckId | null>(null);
   const autoDjPlayedIdsRef = useRef<Set<string>>(new Set());
   const autoDjPlayedNamesRef = useRef<Set<string>>(new Set());
+  const autoDjVisitedDriveFolderIdsRef = useRef<Set<string>>(new Set());
+  const autoDjDriveAdvancePromiseRef = useRef<Promise<AutoDjPoolEntry[] | null> | null>(null);
   const autoDjPreloadKeyRef = useRef<string | null>(null);
   const deckConsumedRef = useRef<Record<DeckId, boolean>>({ A: false, B: false });
   const hydratedUidRef = useRef<string | null>(null);
@@ -280,6 +284,10 @@ export default function App() {
   driveFilesRef.current = driveFiles;
   const driveSelectedFolderIdRef = useRef(driveSelectedFolderId);
   driveSelectedFolderIdRef.current = driveSelectedFolderId;
+  const driveNextPageTokenRef = useRef(driveNextPageToken);
+  driveNextPageTokenRef.current = driveNextPageToken;
+  const driveQueryRef = useRef(driveQuery);
+  driveQueryRef.current = driveQuery;
   const libraryTabRef = useRef(libraryTab);
   libraryTabRef.current = libraryTab;
   const playlistsRef = useRef(playlists);
@@ -1012,6 +1020,207 @@ export default function App() {
     []
   );
 
+  const buildDrivePoolEntries = useCallback((files: DriveMusicFile[]): AutoDjPoolEntry[] => {
+    const playable = files.filter((f) => !driveFailedIdsRef.current.has(`drive-${f.id}`));
+    const list = playable.length > 0 ? playable : files;
+    return list.map((f) => {
+      const cachedMeta = getCachedDriveTrackAnalysis(f.id);
+      return {
+        kind: 'drive' as const,
+        id: `drive-${f.id}`,
+        name: f.name,
+        bpm: cachedMeta?.bpm ?? extractBpmFromTrackName(f.name),
+        musicalKey: cachedMeta?.musicalKey,
+        driveFile: f,
+      };
+    });
+  }, []);
+
+  const hasFreshUnplayedCandidate = useCallback(
+    (entries: AutoDjPoolEntry[], activeTrack?: TrackItem | null): boolean => {
+      const activeNorm = normalizeTrackNameKey(activeTrack?.name);
+      return entries.some((entry) => {
+        if (driveFailedIdsRef.current.has(entry.id)) return false;
+        if (activeTrack?.id && entry.id === activeTrack.id) return false;
+        if (autoDjPlayedIdsRef.current.has(entry.id)) return false;
+        const norm = normalizeTrackNameKey(entry.name);
+        if (norm) {
+          if (activeNorm && norm === activeNorm) return false;
+          if (autoDjPlayedNamesRef.current.has(norm)) return false;
+        }
+        return true;
+      });
+    },
+    []
+  );
+
+  const advanceDrivePoolToNextPageOrFolder = useCallback(
+    async (activeTrack?: TrackItem | null): Promise<AutoDjPoolEntry[] | null> => {
+      if (autoDjDriveAdvancePromiseRef.current) {
+        return autoDjDriveAdvancePromiseRef.current;
+      }
+
+      const task = (async (): Promise<AutoDjPoolEntry[] | null> => {
+        const token = getDriveAccessToken();
+        if (!token) return null;
+
+        const currentFolderId =
+          autoDjSourceRef.current.driveFolderId ?? driveSelectedFolderIdRef.current ?? null;
+        autoDjVisitedDriveFolderIdsRef.current.add(currentFolderId ?? '__ROOT__');
+
+        // 1. Load remaining pages in current Drive view/folder before leaving it
+        let nextToken = driveNextPageTokenRef.current;
+        let accumulatedFiles = driveFilesRef.current;
+        let pageGuard = 0;
+        while (nextToken && pageGuard < 3) {
+          pageGuard++;
+          try {
+            const folderIds = currentFolderId
+              ? getDescendantFolderIds(currentFolderId, driveFoldersRef.current)
+              : undefined;
+            const pageRes = await listDriveMusicFiles(token, {
+              query: driveQueryRef.current,
+              folderId: currentFolderId,
+              folderIds,
+              pageToken: nextToken,
+            });
+            const existingIds = new Set(accumulatedFiles.map((f) => f.id));
+            const newFiles = pageRes.files.filter((f) => !existingIds.has(f.id));
+            accumulatedFiles = [...accumulatedFiles, ...newFiles];
+            driveFilesRef.current = accumulatedFiles;
+            setDriveFiles(accumulatedFiles);
+            nextToken = pageRes.nextPageToken;
+            driveNextPageTokenRef.current = nextToken;
+            setDriveNextPageToken(nextToken);
+
+            const entries = buildDrivePoolEntries(accumulatedFiles);
+            if (hasFreshUnplayedCandidate(entries, activeTrack)) {
+              return entries;
+            }
+          } catch (err) {
+            if (err instanceof DriveAuthError) {
+              clearDriveAccessToken();
+              setNeedsDriveAuth(true);
+            }
+            break;
+          }
+        }
+
+        // 2. Ensure full Drive folder tree is known, then open another unvisited genre folder
+        let allFolders = driveFoldersRef.current;
+        if (allFolders.length === 0) {
+          try {
+            allFolders = await listDriveFolders(token);
+            driveFoldersRef.current = allFolders;
+            setDriveFolders(allFolders);
+          } catch (err) {
+            if (err instanceof DriveAuthError) {
+              clearDriveAccessToken();
+              setNeedsDriveAuth(true);
+              return null;
+            }
+          }
+        }
+
+        const rankedFolders = orderNextDriveFolders(
+          allFolders,
+          currentFolderId,
+          autoDjVisitedDriveFolderIdsRef.current
+        );
+
+        const candidateTargets: Array<{ id: string | null; key: string; name: string }> =
+          rankedFolders.map((f) => ({ id: f.id, key: f.id, name: f.name }));
+
+        if (
+          currentFolderId !== null &&
+          !autoDjVisitedDriveFolderIdsRef.current.has('__ROOT__')
+        ) {
+          candidateTargets.push({
+            id: null,
+            key: '__ROOT__',
+            name: 'Otras carpetas de Drive',
+          });
+        }
+
+        for (const target of candidateTargets.slice(0, 14)) {
+          autoDjVisitedDriveFolderIdsRef.current.add(target.key);
+          try {
+            const folderIds = target.id
+              ? getDescendantFolderIds(target.id, allFolders)
+              : undefined;
+            let folderRes = await listDriveMusicFiles(token, {
+              query: '',
+              folderId: target.id,
+              folderIds,
+              pageSize: 250,
+            });
+            let folderFiles = folderRes.files;
+            let entries = buildDrivePoolEntries(folderFiles);
+
+            // If page 1 only had already-played songs, peek at page 2 before skipping folder
+            if (!hasFreshUnplayedCandidate(entries, activeTrack) && folderRes.nextPageToken) {
+              const p2 = await listDriveMusicFiles(token, {
+                query: '',
+                folderId: target.id,
+                folderIds,
+                pageToken: folderRes.nextPageToken,
+                pageSize: 250,
+              });
+              const seen = new Set(folderFiles.map((f) => f.id));
+              folderFiles = [...folderFiles, ...p2.files.filter((f) => !seen.has(f.id))];
+              folderRes = { ...folderRes, nextPageToken: p2.nextPageToken };
+              entries = buildDrivePoolEntries(folderFiles);
+            }
+
+            if (hasFreshUnplayedCandidate(entries, activeTrack)) {
+              driveFilesRef.current = folderFiles;
+              setDriveFiles(folderFiles);
+              driveNextPageTokenRef.current = folderRes.nextPageToken;
+              setDriveNextPageToken(folderRes.nextPageToken);
+              driveQueryRef.current = '';
+              setDriveQuery('');
+              driveSelectedFolderIdRef.current = target.id;
+              setDriveSelectedFolderId(target.id);
+
+              const nextSource = {
+                sourceType: 'drive' as const,
+                playlistId: null,
+                driveFolderId: target.id,
+                label: target.name,
+              };
+              autoDjSourceRef.current = nextSource;
+              setAutoDjSource(nextSource);
+
+              showToast(
+                `Carpeta completada — abriendo "${target.name}" en tu Drive para seguir mezclando`
+              );
+              return entries;
+            }
+          } catch (err) {
+            if (err instanceof DriveAuthError) {
+              clearDriveAccessToken();
+              setNeedsDriveAuth(true);
+              return null;
+            }
+            // Skip unreadable folder and try next genre folder
+          }
+        }
+
+        return null;
+      })();
+
+      autoDjDriveAdvancePromiseRef.current = task;
+      try {
+        return await task;
+      } finally {
+        if (autoDjDriveAdvancePromiseRef.current === task) {
+          autoDjDriveAdvancePromiseRef.current = null;
+        }
+      }
+    },
+    [buildDrivePoolEntries, hasFreshUnplayedCandidate, showToast]
+  );
+
   const selectNextAutoDjCandidate = useCallback(
     (
       pool: AutoDjPoolEntry[],
@@ -1304,7 +1513,9 @@ export default function App() {
       const activeDeck = activeDeckId === 'A' ? deckARef.current : deckBRef.current;
       if (!forceReplace && otherDeck.isPlaying) return;
 
-      const pool = getAutoDjPool(activeTrack, overrideSource);
+      let pool = getAutoDjPool(activeTrack, overrideSource);
+      const isDriveSession =
+        (overrideSource?.sourceType ?? autoDjSourceRef.current.sourceType) === 'drive';
       const activeNormName = normalizeTrackNameKey(activeTrack?.name);
       const otherNormName = normalizeTrackNameKey(otherDeck.track?.name);
       const hasDifferentNameInPool = pool.some((entry) => {
@@ -1312,9 +1523,11 @@ export default function App() {
         return Boolean(key) && key !== activeNormName;
       });
       const otherIsDuplicateOrPlayed =
-        Boolean(otherDeck.track && otherNormName && hasDifferentNameInPool) &&
+        Boolean(otherDeck.track && otherNormName && (hasDifferentNameInPool || isDriveSession)) &&
         ((Boolean(activeNormName) && otherNormName === activeNormName) ||
-          autoDjPlayedNamesRef.current.has(otherNormName));
+          (Boolean(activeTrack?.id) && otherDeck.track?.id === activeTrack?.id) ||
+          autoDjPlayedNamesRef.current.has(otherNormName) ||
+          (Boolean(otherDeck.track?.id) && autoDjPlayedIdsRef.current.has(otherDeck.track!.id)));
 
       const isOtherEmptyOrDone =
         forceReplace ||
@@ -1335,9 +1548,17 @@ export default function App() {
           : null;
 
       let remainingPool = pool;
-      const maxAttempts = Math.min(3, Math.max(1, pool.length));
+      if (isDriveSession && !hasFreshUnplayedCandidate(remainingPool, activeTrack)) {
+        const rotatedPool = await advanceDrivePoolToNextPageOrFolder(activeTrack);
+        if (rotatedPool && rotatedPool.length > 0) {
+          pool = rotatedPool;
+          remainingPool = rotatedPool;
+        }
+      }
+
+      const maxAttempts = Math.min(4, Math.max(1, remainingPool.length));
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const pick = selectNextAutoDjCandidate(remainingPool, {
+        let pick = selectNextAutoDjCandidate(remainingPool, {
           currentId: activeTrack?.id || null,
           currentName: activeTrack?.name || null,
           excludeId: forceReplace || otherIsDuplicateOrPlayed ? otherDeck.track?.id || null : null,
@@ -1349,9 +1570,33 @@ export default function App() {
         });
         if (!pick) return;
 
+        if (pick.resetCycle && isDriveSession) {
+          const rotatedPool = await advanceDrivePoolToNextPageOrFolder(activeTrack);
+          if (rotatedPool && rotatedPool.length > 0) {
+            remainingPool = rotatedPool;
+            const rotatedPick = selectNextAutoDjCandidate(remainingPool, {
+              currentId: activeTrack?.id || null,
+              currentName: activeTrack?.name || null,
+              excludeId: forceReplace || otherIsDuplicateOrPlayed ? otherDeck.track?.id || null : null,
+              excludeName: forceReplace || otherIsDuplicateOrPlayed ? otherDeck.track?.name || null : null,
+              outgoingBpm: activeEffectiveBpm,
+              outgoingKey: activeTrack?.musicalKey,
+              playedIds: autoDjPlayedIdsRef.current,
+              playedNames: autoDjPlayedNamesRef.current,
+            });
+            if (rotatedPick) pick = rotatedPick;
+          }
+        }
+
         if (pick.resetCycle) {
           autoDjPlayedIdsRef.current.clear();
           autoDjPlayedNamesRef.current.clear();
+          if (isDriveSession) {
+            autoDjVisitedDriveFolderIdsRef.current.clear();
+            autoDjVisitedDriveFolderIdsRef.current.add(
+              autoDjSourceRef.current.driveFolderId ?? driveSelectedFolderIdRef.current ?? '__ROOT__'
+            );
+          }
           markAutoDjPlayed(activeTrack);
         }
 
@@ -1374,7 +1619,16 @@ export default function App() {
               return;
             }
             remainingPool = remainingPool.filter((entry) => entry.id !== pick.item.id);
-            if (remainingPool.length === 0) return;
+            if (remainingPool.length === 0) {
+              if (isDriveSession) {
+                const rotatedPool = await advanceDrivePoolToNextPageOrFolder(activeTrack);
+                if (rotatedPool && rotatedPool.length > 0) {
+                  remainingPool = rotatedPool;
+                  continue;
+                }
+              }
+              return;
+            }
             continue;
           }
 
@@ -1393,7 +1647,34 @@ export default function App() {
             [otherDeckId]: { high: 0, mid: 0, low: 0, filter: 0, volume: 1.0 },
           }));
 
-          const mixCueSec = resolved.mixInCueSec ?? resolved.introStartSec ?? 0;
+          let mixCueSec = resolved.mixInCueSec ?? resolved.introStartSec ?? 0;
+          if (
+            autoDjMixStyleRef.current === 'coro' &&
+            typeof resolved.coroDropInSec === 'number' &&
+            resolved.bpm &&
+            resolved.bpm > 40
+          ) {
+            const inBarSec = (60 / Math.max(55, resolved.bpm)) * 4;
+            const inBarOff =
+              resolved.barOffsetSec ?? resolved.beatOffsetSec ?? resolved.introStartSec ?? 0;
+            const outCap = computeTrackMixOutSec(
+              resolved,
+              resolved.durationSec || 180,
+              autoDjMixStyleRef.current
+            );
+            const maxSafeCue = Math.max(mixCueSec, outCap - Math.max(6, inBarSec * 3.5));
+            if (resolved.coroDropInSec > mixCueSec + inBarSec * 2.5) {
+              const rawDropLead = resolved.coroDropInSec - inBarSec * 2;
+              const kLead = Math.round((rawDropLead - inBarOff) / inBarSec);
+              const snappedLead = inBarOff + kLead * inBarSec;
+              if (
+                snappedLead >= mixCueSec &&
+                snappedLead <= Math.min(maxSafeCue, resolved.coroDropInSec - inBarSec * 0.9)
+              ) {
+                mixCueSec = Number(snappedLead.toFixed(3));
+              }
+            }
+          }
           const loaded = await loadPoolTrackToDeck(
             otherDeckId,
             resolved,
@@ -1403,7 +1684,7 @@ export default function App() {
             mixCueSec
           );
 
-          const readyMixCueSec = loaded.mixInCueSec ?? loaded.introStartSec ?? 0;
+          const readyMixCueSec = mixCueSec;
           const mediaSrc = loaded.videoUrl || loaded.audioUrl || null;
           await audioEngine.waitForDeckReadyAndSeek(
             otherDeckId,
@@ -1429,7 +1710,15 @@ export default function App() {
         }
       }
     },
-    [getAutoDjPool, loadPoolTrackToDeck, resolveAutoDjEntryToTrack]
+    [
+      advanceDrivePoolToNextPageOrFolder,
+      getAutoDjPool,
+      hasFreshUnplayedCandidate,
+      loadPoolTrackToDeck,
+      markAutoDjPlayed,
+      resolveAutoDjEntryToTrack,
+      selectNextAutoDjCandidate,
+    ]
   );
 
   const handleDeckTrackAnalysis = useCallback(
@@ -1651,7 +1940,8 @@ export default function App() {
       const fromDeck = fromDeckId === 'A' ? deckARef.current : deckBRef.current;
       let toDeck = toDeckId === 'A' ? deckARef.current : deckBRef.current;
 
-      const pool = getAutoDjPool(fromDeck.track);
+      let pool = getAutoDjPool(fromDeck.track);
+      const isDriveSession = autoDjSourceRef.current.sourceType === 'drive';
       const outBpmRaw = fromDeck.track?.bpm
         ? fromDeck.track.bpm * (fromDeck.playbackRate ?? 1)
         : fromDeck.track?.name
@@ -1665,18 +1955,26 @@ export default function App() {
         return Boolean(key) && key !== fromNormName;
       });
       const toIsDuplicateOrPlayed =
-        Boolean(toDeck.track && toNormName && pool.length > 0 && hasDifferentNamedOption) &&
+        Boolean(toDeck.track && toNormName && (hasDifferentNamedOption || isDriveSession)) &&
         ((Boolean(fromNormName) && toNormName === fromNormName) ||
-          autoDjPlayedNamesRef.current.has(toNormName));
+          (Boolean(fromDeck.track?.id) && toDeck.track?.id === fromDeck.track?.id) ||
+          autoDjPlayedNamesRef.current.has(toNormName) ||
+          (Boolean(toDeck.track?.id) && autoDjPlayedIdsRef.current.has(toDeck.track!.id)));
 
       let nextTrackToLoad: TrackItem | null = null;
       const shouldLoadFromPool =
         (!toDeck.track && !toDeck.youtubeId) ||
         toIsDuplicateOrPlayed ||
-        (toDeck.source === 'local' && deckConsumedRef.current[toDeckId] && pool.length > 0);
+        (toDeck.source === 'local' && deckConsumedRef.current[toDeckId] && (pool.length > 0 || isDriveSession));
 
-      if (shouldLoadFromPool && pool.length > 0) {
-        const pick = selectNextAutoDjCandidate(pool, {
+      if (shouldLoadFromPool && (pool.length > 0 || isDriveSession)) {
+        if (isDriveSession && !hasFreshUnplayedCandidate(pool, fromDeck.track)) {
+          const rotatedPool = await advanceDrivePoolToNextPageOrFolder(fromDeck.track);
+          if (rotatedPool && rotatedPool.length > 0) {
+            pool = rotatedPool;
+          }
+        }
+        let pick = selectNextAutoDjCandidate(pool, {
           currentId: fromDeck.track?.id || null,
           currentName: fromDeck.track?.name || null,
           excludeId: toIsDuplicateOrPlayed ? toDeck.track?.id || null : null,
@@ -1686,21 +1984,85 @@ export default function App() {
           playedIds: autoDjPlayedIdsRef.current,
           playedNames: autoDjPlayedNamesRef.current,
         });
-        if (pick) {
-          if (pick.resetCycle) {
+        if (pick?.resetCycle && isDriveSession) {
+          const rotatedPool = await advanceDrivePoolToNextPageOrFolder(fromDeck.track);
+          if (rotatedPool && rotatedPool.length > 0) {
+            pool = rotatedPool;
+            const rotatedPick = selectNextAutoDjCandidate(pool, {
+              currentId: fromDeck.track?.id || null,
+              currentName: fromDeck.track?.name || null,
+              excludeId: toIsDuplicateOrPlayed ? toDeck.track?.id || null : null,
+              excludeName: toIsDuplicateOrPlayed ? toDeck.track?.name || null : null,
+              outgoingBpm: outBpmRaw,
+              outgoingKey: fromDeck.track?.musicalKey,
+              playedIds: autoDjPlayedIdsRef.current,
+              playedNames: autoDjPlayedNamesRef.current,
+            });
+            if (rotatedPick) pick = rotatedPick;
+          }
+        }
+        let retryPool = pool;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const curPick =
+            attempt === 0
+              ? pick
+              : selectNextAutoDjCandidate(retryPool, {
+                  currentId: fromDeck.track?.id || null,
+                  currentName: fromDeck.track?.name || null,
+                  excludeId: toIsDuplicateOrPlayed ? toDeck.track?.id || null : null,
+                  excludeName: toIsDuplicateOrPlayed ? toDeck.track?.name || null : null,
+                  outgoingBpm: outBpmRaw,
+                  outgoingKey: fromDeck.track?.musicalKey,
+                  playedIds: autoDjPlayedIdsRef.current,
+                  playedNames: autoDjPlayedNamesRef.current,
+                });
+          if (!curPick) break;
+          if (curPick.resetCycle) {
+            if (isDriveSession) {
+              const rotatedPool = await advanceDrivePoolToNextPageOrFolder(fromDeck.track);
+              if (rotatedPool && rotatedPool.length > 0) {
+                retryPool = rotatedPool;
+                const rotatedPick = selectNextAutoDjCandidate(retryPool, {
+                  currentId: fromDeck.track?.id || null,
+                  currentName: fromDeck.track?.name || null,
+                  excludeId: toIsDuplicateOrPlayed ? toDeck.track?.id || null : null,
+                  excludeName: toIsDuplicateOrPlayed ? toDeck.track?.name || null : null,
+                  outgoingBpm: outBpmRaw,
+                  outgoingKey: fromDeck.track?.musicalKey,
+                  playedIds: autoDjPlayedIdsRef.current,
+                  playedNames: autoDjPlayedNamesRef.current,
+                });
+                if (rotatedPick && !rotatedPick.resetCycle) {
+                  nextTrackToLoad = await resolveAutoDjEntryToTrack(rotatedPick.item);
+                  if (nextTrackToLoad) break;
+                  retryPool = retryPool.filter((e) => e.id !== rotatedPick.item.id);
+                  continue;
+                }
+              }
+            }
             autoDjPlayedIdsRef.current.clear();
             autoDjPlayedNamesRef.current.clear();
+            if (isDriveSession) {
+              autoDjVisitedDriveFolderIdsRef.current.clear();
+              autoDjVisitedDriveFolderIdsRef.current.add(
+                autoDjSourceRef.current.driveFolderId ?? driveSelectedFolderIdRef.current ?? '__ROOT__'
+              );
+            }
             markAutoDjPlayed(fromDeck.track);
           }
-          nextTrackToLoad = await resolveAutoDjEntryToTrack(pick.item);
-          if (toIsDuplicateOrPlayed && nextTrackToLoad) {
-            showToast(`Tema repetido detectado — cambiando a "${nextTrackToLoad.name}"`);
-          }
+          nextTrackToLoad = await resolveAutoDjEntryToTrack(curPick.item);
+          if (nextTrackToLoad) break;
+          if (!getDriveAccessToken() && curPick.item.kind === 'drive') break;
+          retryPool = retryPool.filter((e) => e.id !== curPick.item.id);
+          if (retryPool.length === 0) break;
+        }
+        if (toIsDuplicateOrPlayed && nextTrackToLoad) {
+          showToast(`Tema repetido detectado — cambiando a "${nextTrackToLoad.name}"`);
         }
       }
 
       toDeck = toDeckId === 'A' ? deckARef.current : deckBRef.current;
-      let incomingTrack = nextTrackToLoad || toDeck.track;
+      let incomingTrack = nextTrackToLoad || (toIsDuplicateOrPlayed ? null : toDeck.track);
 
       if (!incomingTrack && !toDeck.youtubeId) {
         return; // Nothing to transition to
@@ -1760,12 +2122,46 @@ export default function App() {
         (incomingTrack?.name ? extractBpmFromTrackName(incomingTrack.name) : null);
       const sync = computeTempoSync(effFromBpm, inBpm);
 
-      // Start incoming deck at groove-locked drum cue (skips silent/drumless pads cleanly onto Beat 1)
+      // Start incoming deck on a Beat-1 phrase cue:
+      // In 'coro' mode, if a clear Drop/Explosion exists after the intro, cue 2 bars ahead so Bar 3 Beat-1 Bass Swap lands right on the Drop!
       const inIntroCue = incomingTrack?.mixInCueSec ?? incomingTrack?.introStartSec ?? 0;
+      let phraseCueSec = inIntroCue;
+      if (
+        autoDjMixStyleRef.current === 'coro' &&
+        incomingTrack &&
+        typeof incomingTrack.coroDropInSec === 'number' &&
+        inBpm &&
+        inBpm > 40
+      ) {
+        const inBarSec = (60 / Math.max(55, inBpm)) * 4;
+        const inBarOff =
+          incomingTrack.barOffsetSec ??
+          incomingTrack.beatOffsetSec ??
+          incomingTrack.introStartSec ??
+          0;
+        const outCap = computeTrackMixOutSec(
+          incomingTrack,
+          incomingTrack.durationSec || 180,
+          autoDjMixStyleRef.current
+        );
+        const maxSafeCue = Math.max(inIntroCue, outCap - Math.max(6, inBarSec * 3.5));
+        const leadBars = isManual ? 1 : 2;
+        if (incomingTrack.coroDropInSec > inIntroCue + inBarSec * (leadBars + 0.5)) {
+          const rawLead = incomingTrack.coroDropInSec - inBarSec * leadBars;
+          const kLead = Math.round((rawLead - inBarOff) / inBarSec);
+          const snappedLead = inBarOff + kLead * inBarSec;
+          if (
+            snappedLead >= inIntroCue &&
+            snappedLead <= Math.min(maxSafeCue, incomingTrack.coroDropInSec - inBarSec * 0.8)
+          ) {
+            phraseCueSec = Number(snappedLead.toFixed(3));
+          }
+        }
+      }
       const startInAtSec =
-        toDeck.currentTime > inIntroCue + 2 && !nextTrackToLoad
+        toDeck.currentTime > phraseCueSec + 2 && !nextTrackToLoad
           ? toDeck.currentTime
-          : inIntroCue;
+          : phraseCueSec;
 
       setAutoDjPhase('cueing');
       setAutoDjNextInfo((prev) => ({
@@ -1941,11 +2337,103 @@ export default function App() {
           sync.effectiveIncomingBpm > 40 ? sync.effectiveIncomingBpm : effFromBpm;
         const avgMixBpm = 0.5 * (startEffBpm + endEffBpm);
         const meanBarMs = (240 / Math.max(55, avgMixBpm)) * 1000;
+        const meanBeatMs = meanBarMs / 4;
+
+        // STAGE 1 — OFF-AIR PRE-SYNC LOCK:
+        // Incoming channel stays completely silent on Master (volume = 0.0, audible only on PFL Cue 🎧 if toggled)
+        // while the PI PLL locks incoming BPM + Beat-1 phase strictly to outgoing Beat before going on-air!
+        showToast(
+          isManual
+            ? `Pre-Sync: cuadrando BPM y golpe → Deck ${toDeckId}`
+            : `Pre-Sync: ajustando BPM (${sync.label}) y golpe antes de soltar al aire → Deck ${toDeckId}`
+        );
+
+        const preSyncStartMs = performance.now();
+        const preSyncMinMs = isManual ? 140 : 280;
+        const preSyncMaxMs = isManual
+          ? Math.min(480, Math.max(240, meanBeatMs * 1.1))
+          : Math.min(1650, Math.max(620, meanBeatMs * 2.2));
+        let preSyncTrim = 1;
+        let preSyncIntegral = 0;
+        let preSyncLastMs = preSyncStartMs;
+
+        if (activeFromEl && activeToEl && !activeFromEl.paused && fromBaseBpm > 40 && toBaseBpm > 40) {
+          await new Promise<void>((resolvePreSync) => {
+            const stepPreSync = () => {
+              if (autoTransitionDeckRef.current !== fromDeckId) {
+                resolvePreSync();
+                return;
+              }
+              const now = performance.now();
+              const elapsed = now - preSyncStartMs;
+              const dt = Math.min(0.08, Math.max(0.004, (now - preSyncLastMs) / 1000));
+              preSyncLastMs = now;
+
+              if (autoDjAccelerateBlendRef.current && elapsed >= 120) {
+                resolvePreSync();
+                return;
+              }
+
+              const pFrom =
+                ((((activeFromEl.currentTime - fromBarOff) / fromSrcBeat) % 1) + 1) % 1;
+              const pTo =
+                ((((activeToEl.currentTime - toBarOff) / toAlignedBeat) % 1) + 1) % 1;
+              let errBeats = pFrom - pTo;
+              if (errBeats > 0.5) errBeats -= 1;
+              if (errBeats < -0.5) errBeats += 1;
+
+              if (elapsed < 180) {
+                preSyncTrim = Math.max(0.86, Math.min(1.14, 1 + errBeats * 0.78));
+              } else {
+                preSyncIntegral = Math.max(-0.25, Math.min(0.25, preSyncIntegral + errBeats * dt));
+                const desired = Math.max(
+                  0.94,
+                  Math.min(1.06, 1 + errBeats * 0.56 + preSyncIntegral * 0.24)
+                );
+                preSyncTrim = preSyncTrim * 0.65 + desired * 0.35;
+              }
+
+              audioEngine.setDeckPlaybackRate(fromDeckId, fromStartRate, true);
+              audioEngine.setDeckPlaybackRate(toDeckId, sync.ratio * preSyncTrim, true);
+
+              // Keep incoming channel muted on Master during Pre-Sync (PFL cue remains audible if enabled)
+              audioEngine.updateChannelEq(toDeckId, {
+                high: -3.0,
+                mid: -4.5,
+                low: -24,
+                filter: 0.2,
+                volume: 0.0,
+              });
+
+              const lockedEnough =
+                elapsed >= preSyncMinMs &&
+                Math.abs(errBeats) <= 0.042 &&
+                Math.abs(preSyncTrim - 1) <= 0.018;
+              const onBeatRelease =
+                lockedEnough && (pFrom <= 0.14 || pFrom >= 0.86 || elapsed >= preSyncMinMs + 220);
+
+              if (onBeatRelease || elapsed >= preSyncMaxMs) {
+                resolvePreSync();
+                return;
+              }
+
+              if (typeof document !== 'undefined' && document.hidden) {
+                autoMixTimerRef.current = window.setTimeout(stepPreSync, 28);
+              } else {
+                autoDjWaitRafRef.current = window.requestAnimationFrame(stepPreSync);
+              }
+            };
+
+            stepPreSync();
+          });
+        }
+
+        if (autoTransitionDeckRef.current !== fromDeckId) return;
 
         showToast(
           isManual
             ? `Mezclar Ahora: ${sync.label} · Golpe cuadrado → Deck ${toDeckId}`
-            : `Auto DJ: ${sync.label} · Compás bloqueado → Deck ${toDeckId}`
+            : `Auto DJ: ${sync.label} · BPM y compás cuadrados → Deck ${toDeckId}`
         );
 
         const targetSide = toDeckId === 'B' ? 1 : -1;
@@ -1955,7 +2443,7 @@ export default function App() {
         const remainingWallMs = (remainingFromSrc / Math.max(0.5, fromStartRate)) * 1000;
 
         // Quantize transition duration strictly to integer 4-beat compases:
-        // Manual "Mezclar Ahora" = brisk 2-bar (or 1-bar) mix; Automatic = clean 4-bar (or 2-bar) mix without exit tail
+        // Manual "Mezclar Ahora" = brisk 2-bar (or 1-bar) mix; Automatic = pro 4-bar (or 2-bar) Coro/Drop blend
         const maxBudgetMs = remainingWallMs * 0.88;
         const targetBars = isManual
           ? maxBudgetMs >= 2 * meanBarMs
@@ -1975,9 +2463,9 @@ export default function App() {
         const mixStartWallMs = performance.now();
         let lastLoopWallMs = mixStartWallMs;
         let lastUiSyncMs = -100;
-        let pllTrim = 1;
-        let pllIntegral = 0;
-        let beatPhaseLocked = false;
+        let pllTrim = preSyncTrim;
+        let pllIntegral = preSyncIntegral * 0.5;
+        let beatPhaseLocked = true;
         let accelAnchor: { wallMs: number; tStart: number } | null = null;
         let lastPhaseState: AutoDjPhase = 'blending';
 
@@ -2038,16 +2526,13 @@ export default function App() {
             if (errBeats < -0.5) errBeats += 1;
             latestPhaseErrBeats = Math.abs(errBeats);
 
-            if (elapsedMs >= 25 && elapsedMs < 260) {
-              const snapTrim = Math.max(0.88, Math.min(1.12, 1 + errBeats * 0.72));
-              pllTrim = snapTrim;
-            } else if (elapsedMs >= 260 && t < 0.78) {
-              pllIntegral = Math.max(-0.28, Math.min(0.28, pllIntegral + errBeats * dtSec));
+            if (t < 0.78) {
+              pllIntegral = Math.max(-0.26, Math.min(0.26, pllIntegral + errBeats * dtSec));
               const desiredTrim = Math.max(
                 0.965,
                 Math.min(1.035, 1 + errBeats * 0.48 + pllIntegral * 0.22)
               );
-              pllTrim = pllTrim * 0.7 + desiredTrim * 0.3;
+              pllTrim = pllTrim * 0.72 + desiredTrim * 0.28;
             } else if (t < 0.88) {
               pllIntegral *= 0.7;
               pllTrim = pllTrim * 0.68 + 0.32;
@@ -2071,16 +2556,13 @@ export default function App() {
 
           // Hold crossfader & outgoing volume steady until Beat-1 golpe & BPM lock cleanly, then lower volume gradually
           const fadeStartT = beatPhaseLocked ? 0.22 : 0.26;
-          const xfProg = t <= 0.16 ? 0 : Math.min(1, (t - 0.16) / 0.72);
+          const xfProg = t <= 0.14 ? 0 : Math.min(1, (t - 0.14) / 0.74);
           const smoothXf = xfProg * xfProg * (3 - 2 * xfProg);
           const xf = startXf + (targetSide - startXf) * smoothXf;
 
-          // Incoming channel volume rises smoothly only after Beat-1 onset (0 -> 1 across t = 0.03..0.46)
-          let inVol = 0;
-          if (t > 0.03) {
-            const iv = Math.min(1, (t - 0.03) / 0.43);
-            inVol = Number((0.5 * (1 - Math.cos(Math.PI * iv))).toFixed(3));
-          }
+          // Incoming channel volume rises smoothly right after off-air Pre-Sync lock (0 -> 1 across t = 0..0.42)
+          const iv = Math.min(1, t / 0.42);
+          const inVol = Number((0.5 * (1 - Math.cos(Math.PI * iv))).toFixed(3));
 
           // Outgoing channel volume fades little by little from fadeStartT -> 0.88 (silenced cleanly well before exit tail!)
           let outVol = startFromVol;
@@ -2308,11 +2790,15 @@ export default function App() {
       }
     },
     [
+      advanceDrivePoolToNextPageOrFolder,
       clearAutoDjTimers,
       ensureOppositeDeckQueued,
       getAutoDjPool,
+      hasFreshUnplayedCandidate,
       loadPoolTrackToDeck,
+      markAutoDjPlayed,
       resolveAutoDjEntryToTrack,
+      selectNextAutoDjCandidate,
       showToast,
     ]
   );
@@ -2352,10 +2838,10 @@ export default function App() {
       ensureOppositeDeckQueued(deckId, activeDeck.track, false);
     }
 
-    // Anticipate ~1.5 beats before Beat-1 of the Coro/Outro compás so media preparation finishes cleanly ON the downbeat
+    // Anticipate ~2 beats + Pre-Sync window before Beat-1 of the Coro/Outro compás so audio hits Master cleanly ON Beat-1
     const baseBpm = activeDeck.track?.bpm || 100;
     const beatSrcSec = 60 / Math.max(55, baseBpm);
-    const prepareAtSec = Math.max(2.5, triggerAtSec - Math.min(1.35, beatSrcSec * 1.6));
+    const prepareAtSec = Math.max(2.5, triggerAtSec - Math.min(2.4, beatSrcSec * 3.5));
 
     if (
       currentTime >= prepareAtSec &&
@@ -2547,6 +3033,20 @@ export default function App() {
     }));
   };
 
+  const handleToggleCuePfl = (deckId: DeckId) => {
+    audioEngine.resume();
+    setCuePfl((prev) => {
+      const next = !prev[deckId];
+      audioEngine.setDeckPflCue(deckId, next);
+      showToast(
+        next
+          ? `Pre-escucha Deck ${deckId} ON — escuchas fuera del aire antes de soltar`
+          : `Pre-escucha Deck ${deckId} desactivada`
+      );
+      return { ...prev, [deckId]: next };
+    });
+  };
+
   const startOrEnableAutoDj = useCallback(
     async (explicitSource?: {
       sourceType: AutoDjSourceType;
@@ -2603,6 +3103,10 @@ export default function App() {
       autoDjSourceRef.current = chosenSource;
       autoDjPlayedIdsRef.current.clear();
       autoDjPlayedNamesRef.current.clear();
+      autoDjVisitedDriveFolderIdsRef.current.clear();
+      if (chosenSource.sourceType === 'drive') {
+        autoDjVisitedDriveFolderIdsRef.current.add(chosenSource.driveFolderId ?? '__ROOT__');
+      }
       driveFailedIdsRef.current.clear();
       setAutoDjPhase('standby');
 
@@ -2649,7 +3153,11 @@ export default function App() {
           }));
           await loadPoolTrackToDeck('A', firstTrack, true, 1, null);
           await ensureOppositeDeckQueued('A', firstTrack, true, chosenSource);
-          showToast(`Auto DJ iniciado en "${chosenSource.label}": tema completo y mezcla por BPM`);
+          showToast(
+            autoDjMixStyleRef.current === 'coro'
+              ? `Auto DJ iniciado en "${chosenSource.label}": pre-sync BPM y mezcla en Coro/Drop`
+              : `Auto DJ iniciado en "${chosenSource.label}": tema completo y mezcla por BPM`
+          );
           return;
         }
         setMixer((prev) => ({ ...prev, autoMixEnabled: false }));
@@ -2743,7 +3251,11 @@ export default function App() {
         }
       }
 
-      showToast(`Auto DJ ON (${chosenSource.label}): tema completo y mezcla exacta al final`);
+      showToast(
+        autoDjMixStyleRef.current === 'coro'
+          ? `Auto DJ ON (${chosenSource.label}): pre-sync BPM y mezcla en Coro/Drop`
+          : `Auto DJ ON (${chosenSource.label}): tema completo y mezcla exacta al final`
+      );
     },
     [
       ensureOppositeDeckQueued,
@@ -2760,6 +3272,7 @@ export default function App() {
     autoDjPreloadKeyRef.current = null;
     autoDjPlayedIdsRef.current.clear();
     autoDjPlayedNamesRef.current.clear();
+    autoDjVisitedDriveFolderIdsRef.current.clear();
     setAutoDjPhase('idle');
     setAutoDjNextInfo({
       name: null,
@@ -4066,8 +4579,10 @@ export default function App() {
           >
             <MixerPanel
               mixer={mixer}
+              cuePfl={cuePfl}
               autoDjStatus={autoDjStatus}
               onChangeChannel={handleChangeChannel}
+              onToggleCuePfl={handleToggleCuePfl}
               onChangeCrossfader={(val) =>
                 setMixer((prev) => ({ ...prev, crossfader: val }))
               }

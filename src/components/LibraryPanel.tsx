@@ -1565,6 +1565,12 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                               .padStart(2, '0')}
                           </span>
                         )}
+                        <span
+                          className="px-1.5 py-0.5 rounded bg-[#34D399]/12 border border-[#34D399]/40 text-[#34D399] font-bold text-[10px] shrink-0"
+                          title="Al terminar esta carpeta, abrirá automáticamente otras carpetas de géneros en tu Drive sin repetir canciones"
+                        >
+                          Sin repetir · Auto-Carpetas
+                        </span>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {onToggleAutoDjMixStyle && (

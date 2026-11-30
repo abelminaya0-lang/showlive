@@ -167,6 +167,7 @@ interface DeckGraph {
   // Gains & Analyser
   channelGain: GainNode;
   crossfadeGain: GainNode;
+  cueTapGain: GainNode;
   analyser: AnalyserNode;
   freqData: Uint8Array<ArrayBuffer>;
 }
@@ -176,10 +177,15 @@ class ShowLiveAudioEngine {
   private masterLimiter: DynamicsCompressorNode | null = null;
   private deckMasterDuckGain: GainNode | null = null;
   private masterAnalyser: AnalyserNode | null = null;
+  private masterOutGain: GainNode | null = null;
+  private cueBusGain: GainNode | null = null;
   private masterFreqData: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(256));
   private silentMasterBins: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(256));
   private samplerGain: GainNode | null = null;
   private decks: Record<DeckId, DeckGraph | null> = { A: null, B: null };
+  private channelVolumes: Record<DeckId, number> = { A: 1.0, B: 1.0 };
+  private currentCrossfader = 0;
+  private deckPflCue: Record<DeckId, boolean> = { A: false, B: false };
   private fxBufferCache = new Map<string, AudioBuffer>();
   private urlBufferCache = new Map<string, AudioBuffer>();
   private trackDecodeUrls: string[] = [];
@@ -258,8 +264,16 @@ class ShowLiveAudioEngine {
         new ArrayBuffer(this.masterAnalyser.frequencyBinCount)
       );
 
+      this.masterOutGain = this.ctx.createGain();
+      this.masterOutGain.gain.value = 1.0;
+
+      this.cueBusGain = this.ctx.createGain();
+      this.cueBusGain.gain.value = 1.0;
+      this.cueBusGain.connect(this.ctx.destination);
+
       this.masterLimiter.connect(this.masterAnalyser);
-      this.masterAnalyser.connect(this.ctx.destination);
+      this.masterAnalyser.connect(this.masterOutGain);
+      this.masterOutGain.connect(this.ctx.destination);
 
       this.samplerGain = this.ctx.createGain();
       this.samplerGain.gain.value = 0.95;
@@ -422,6 +436,9 @@ class ShowLiveAudioEngine {
     const crossfadeGain = ctx.createGain();
     crossfadeGain.gain.value = 1.0;
 
+    const cueTapGain = ctx.createGain();
+    cueTapGain.gain.value = 0;
+
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 256;
     analyser.smoothingTimeConstant = 0.78;
@@ -433,6 +450,8 @@ class ShowLiveAudioEngine {
     eqMid.connect(eqHigh);
     eqHigh.connect(comboFilter);
     comboFilter.connect(channelGain);
+    comboFilter.connect(cueTapGain);
+    cueTapGain.connect(this.cueBusGain!);
     channelGain.connect(crossfadeGain);
     crossfadeGain.connect(analyser);
     analyser.connect(this.deckMasterDuckGain || this.masterLimiter!);
@@ -453,10 +472,12 @@ class ShowLiveAudioEngine {
       comboFilter,
       channelGain,
       crossfadeGain,
+      cueTapGain,
       analyser,
       freqData,
     };
     this.decks[deckId] = graph;
+    this.refreshCueRouting();
     return graph;
   }
 
@@ -647,10 +668,52 @@ class ShowLiveAudioEngine {
     }
   }
 
+  private refreshCueRouting() {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const norm = (Math.max(-1, Math.min(1, this.currentCrossfader)) + 1) * 0.5;
+    const xfGain: Record<DeckId, number> = {
+      A: Math.cos(norm * 0.5 * Math.PI),
+      B: Math.cos((1 - norm) * 0.5 * Math.PI),
+    };
+
+    let anyOffAirCue = false;
+    (['A', 'B'] as DeckId[]).forEach((id) => {
+      const graph = this.decks[id];
+      if (!graph) return;
+      const enabled = this.deckPflCue[id];
+      const effOnAir = Math.max(0, Math.min(1.2, this.channelVolumes[id] * xfGain[id]));
+      if (enabled && effOnAir < 0.45) {
+        anyOffAirCue = true;
+      }
+      // Full pre-fader audition when channel/crossfader is closed; tapers cleanly once brought on-air
+      const cueGain = enabled
+        ? Number(Math.max(0.06, 0.92 * (1 - Math.min(1, effOnAir * 1.15))).toFixed(3))
+        : 0;
+      graph.cueTapGain.gain.setTargetAtTime(cueGain, now, 0.02);
+    });
+
+    if (this.masterOutGain) {
+      this.masterOutGain.gain.setTargetAtTime(anyOffAirCue ? 0.62 : 1.0, now, 0.03);
+    }
+  }
+
+  public setDeckPflCue(deckId: DeckId, enabled: boolean) {
+    this.ensureContext();
+    this.ensureDeckGraph(deckId);
+    this.deckPflCue[deckId] = enabled;
+    this.refreshCueRouting();
+  }
+
+  public getDeckPflCue(deckId: DeckId): boolean {
+    return this.deckPflCue[deckId];
+  }
+
   public updateChannelEq(deckId: DeckId, eq: ChannelEqState) {
     const ctx = this.ensureContext();
     const graph = this.ensureDeckGraph(deckId);
     const now = ctx.currentTime;
+    this.channelVolumes[deckId] = eq.volume;
     graph.eqLow.gain.setTargetAtTime(eq.low, now, 0.02);
     graph.eqMid.gain.setTargetAtTime(eq.mid, now, 0.02);
     graph.eqHigh.gain.setTargetAtTime(eq.high, now, 0.02);
@@ -675,6 +738,7 @@ class ShowLiveAudioEngine {
       graph.comboFilter.frequency.setTargetAtTime(freq, now, 0.02);
       graph.comboFilter.Q.setTargetAtTime(2.2, now, 0.02);
     }
+    this.refreshCueRouting();
   }
 
   public updateCrossfader(crossfader: number) {
@@ -682,12 +746,14 @@ class ShowLiveAudioEngine {
     const graphA = this.ensureDeckGraph('A');
     const graphB = this.ensureDeckGraph('B');
     const now = ctx.currentTime;
+    this.currentCrossfader = crossfader;
     // Equal power crossfader: crossfader in [-1, 1] -> norm in [0, 1]
     const norm = (Math.max(-1, Math.min(1, crossfader)) + 1) * 0.5;
     const gainA = Math.cos(norm * 0.5 * Math.PI);
     const gainB = Math.cos((1 - norm) * 0.5 * Math.PI);
     graphA.crossfadeGain.gain.setTargetAtTime(gainA, now, 0.02);
     graphB.crossfadeGain.gain.setTargetAtTime(gainB, now, 0.02);
+    this.refreshCueRouting();
   }
 
   public async startDeckIntroLoop(
@@ -1507,19 +1573,27 @@ class ShowLiveAudioEngine {
     }
 
     const rmsCurve = new Float32Array(numBlocks);
+    const lowRmsCurve = new Float32Array(numBlocks);
+    const stride = Math.max(1, Math.floor(blockSamples / 128));
+    const lpAlpha = Math.min(0.45, Math.max(0.02, (2 * Math.PI * 165) / (sr / stride)));
+    let lpState = 0;
     let maxRms = 0;
+
     for (let b = 0; b < numBlocks; b++) {
       const base = b * blockSamples;
-      const stride = Math.max(1, Math.floor(blockSamples / 128));
       let sq = 0;
+      let lowSq = 0;
       let cnt = 0;
       for (let i = 0; i < blockSamples; i += stride) {
         const s = 0.5 * (ch0[base + i] + ch1[base + i]);
+        lpState += lpAlpha * (s - lpState);
         sq += s * s;
+        lowSq += lpState * lpState;
         cnt++;
       }
       const r = Math.sqrt(sq / Math.max(1, cnt));
       rmsCurve[b] = r;
+      lowRmsCurve[b] = Math.sqrt(lowSq / Math.max(1, cnt));
       if (r > maxRms) maxRms = r;
     }
 
@@ -1546,27 +1620,56 @@ class ShowLiveAudioEngine {
       smoothCurve[b] = sum / Math.max(1, cnt);
     }
 
-    // Early Drop / Chorus-In in first half (10% .. 52%)
-    const earlyStartB = Math.max(0, Math.floor(numBlocks * 0.1));
-    const earlyEndB = Math.max(earlyStartB + 1, Math.floor(numBlocks * 0.52));
-    let bestEarlyB = earlyStartB;
-    let bestEarlyVal = -1;
-    for (let b = earlyStartB; b < earlyEndB; b++) {
-      if (smoothCurve[b] > bestEarlyVal) {
-        bestEarlyVal = smoothCurve[b];
-        bestEarlyB = b;
+    // Score Beat-1 compás bars for "donde explota la música" (Drop / Chorus Impact: high energy + sharp positive bass/energy jump)
+    const scoreExplosionAtBar = (tBar: number): number => {
+      const bCenter = Math.round(tBar / blockSec);
+      const preWin = Math.max(2, Math.min(8, Math.round(4 / blockSec)));
+      const postWin = Math.max(2, Math.min(8, Math.round(4 / blockSec)));
+      let preSum = 0;
+      let preCnt = 0;
+      for (let b = Math.max(0, bCenter - preWin); b < bCenter; b++) {
+        preSum += rmsCurve[b] * 0.65 + lowRmsCurve[b] * 0.6;
+        preCnt++;
       }
-    }
-    const coroDropInSec = snapToBar(
-      bestEarlyB * blockSec,
-      introBeatSec,
-      Math.max(introBeatSec + 1, duration * 0.55)
-    );
+      let postSum = 0;
+      let postLowSum = 0;
+      let postCnt = 0;
+      for (let b = bCenter; b < Math.min(numBlocks, bCenter + postWin); b++) {
+        postSum += rmsCurve[b];
+        postLowSum += lowRmsCurve[b];
+        postCnt++;
+      }
+      if (postCnt === 0) return 0;
+      const postEnergy = (postSum / postCnt) * 0.65 + (postLowSum / postCnt) * 0.6;
+      const preEnergy = preCnt > 0 ? preSum / preCnt : 0;
+      const jump = Math.max(0, postEnergy - preEnergy);
+      return postEnergy * 0.58 + jump * 1.45;
+    };
 
-    // Late Chorus ("Coro final") in second half (44% .. 86%)
-    const minOutTailSec = duration < 45 ? Math.max(5.5, duration * 0.24) : Math.max(12, barSec * 4);
+    // Early Drop / Chorus-In ("donde explota la música") across first chorus window (6% .. 38%) snapped strictly to Beat-1 compás
+    const earlyMinSec = Math.max(introBeatSec, duration * 0.06);
+    const earlyMaxSec = Math.max(earlyMinSec + 1, duration * 0.38);
+    let coroDropInSec = introBeatSec;
+    let bestDropScore = -1;
+    let kDrop = Math.max(0, Math.ceil((earlyMinSec - 0.04 - barOffsetSec) / barSec));
+    while (true) {
+      const tBar = barOffsetSec + kDrop * barSec;
+      if (tBar > earlyMaxSec) break;
+      const score = scoreExplosionAtBar(tBar);
+      if (score > bestDropScore) {
+        bestDropScore = score;
+        coroDropInSec = Number(tBar.toFixed(3));
+      }
+      kDrop++;
+    }
+
+    // Late Chorus ("Coro final") in second half (48% .. 86%), safely after any early Drop-In
+    const minOutTailSec = duration < 45 ? Math.max(5.5, duration * 0.24) : Math.max(12.5, barSec * 4);
     const maxMixOutSec = Math.max(introBeatSec + 4, duration - minOutTailSec);
-    const minMixOutSec = Math.max(introBeatSec + 2, duration * 0.44);
+    const minMixOutSec = Math.min(
+      maxMixOutSec,
+      Math.max(introBeatSec + 2, duration * 0.48, coroDropInSec + barSec * 3)
+    );
 
     const lateStartB = Math.max(0, Math.floor((minMixOutSec / duration) * numBlocks));
     const lateEndB = Math.min(
@@ -1589,10 +1692,23 @@ class ShowLiveAudioEngine {
     while (coroStartB > lateStartB && smoothCurve[coroStartB - 1] >= plateauThresh) {
       coroStartB--;
     }
-    const rawCoroStartSec = coroStartB * blockSec;
+    let rawCoroStartSec = coroStartB * blockSec;
+    // Refine coroStartSec onto nearby Beat-1 compás with strongest drop explosion
+    let bestLateStartBar = snapToBar(rawCoroStartSec, introBeatSec + 1, maxMixOutSec);
+    let bestLateScore = -1;
+    for (let offsetBars = -2; offsetBars <= 2; offsetBars++) {
+      const cand = bestLateStartBar + offsetBars * barSec;
+      if (cand >= Math.max(introBeatSec + 1, duration * 0.44) && cand <= maxMixOutSec) {
+        const sc = scoreExplosionAtBar(cand);
+        if (sc > bestLateScore) {
+          bestLateScore = sc;
+          rawCoroStartSec = cand;
+        }
+      }
+    }
 
     // Step forward from chorus start across the hook (~8-16s) to pick the ideal DJ mix-out phrase:
-    // Blend starts right in the tail/exit of the last chorus while rhythm energy is still driving!
+    // Blend enters cleanly while rhythm energy & chorus momentum are still driving!
     const chorusHoldSec = duration < 45 ? Math.min(5, duration * 0.16) : Math.min(16, barSec * 4);
     let coroEndB = Math.min(numBlocks - 1, coroStartB + Math.round(chorusHoldSec / blockSec));
     while (

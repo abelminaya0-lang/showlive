@@ -278,6 +278,78 @@ export function getDescendantFolderIds(
   return Array.from(visited);
 }
 
+/**
+ * Ranks unvisited Google Drive folders so Auto DJ jumps cleanly to other
+ * genre folders (siblings of the current folder first, then other leaf genre
+ * folders, then any remaining folders) while avoiding ancestors of the current
+ * folder so it doesn't loop back over already-played subfolders.
+ */
+export function orderNextDriveFolders(
+  allFolders: DriveFolder[],
+  currentFolderId: string | null,
+  visitedFolderIds: Set<string>
+): DriveFolder[] {
+  if (!allFolders || allFolders.length === 0) return [];
+
+  const folderById = new Map(allFolders.map((f) => [f.id, f]));
+  const parentSetWithChildren = new Set<string>();
+  for (const f of allFolders) {
+    if (!f.parents?.length) continue;
+    for (const p of f.parents) {
+      parentSetWithChildren.add(p);
+    }
+  }
+
+  // Ancestors of the current folder should be deprioritized so we don't re-open a parent over the same tracks
+  const ancestorIds = new Set<string>();
+  if (currentFolderId) {
+    const queue = [currentFolderId];
+    while (queue.length > 0) {
+      const id = queue.shift()!;
+      const f = folderById.get(id);
+      if (!f?.parents?.length) continue;
+      for (const p of f.parents) {
+        if (!ancestorIds.has(p)) {
+          ancestorIds.add(p);
+          queue.push(p);
+        }
+      }
+    }
+  }
+
+  const currentDescendants = currentFolderId
+    ? new Set(getDescendantFolderIds(currentFolderId, allFolders, 120))
+    : new Set<string>();
+
+  const currentParents = new Set(
+    currentFolderId ? folderById.get(currentFolderId)?.parents || [] : []
+  );
+
+  const candidates = allFolders.filter(
+    (f) =>
+      f.id !== currentFolderId &&
+      !visitedFolderIds.has(f.id) &&
+      !currentDescendants.has(f.id)
+  );
+
+  const scoreFolder = (f: DriveFolder): number => {
+    const isSibling = Boolean(f.parents?.some((p) => currentParents.has(p)));
+    const isLeaf = !parentSetWithChildren.has(f.id);
+    const isAncestor = ancestorIds.has(f.id);
+    if (isSibling && isLeaf) return 0;
+    if (isSibling) return 1;
+    if (!isAncestor && isLeaf) return 2;
+    if (!isAncestor) return 3;
+    return 4;
+  };
+
+  return [...candidates].sort((a, b) => {
+    const diff = scoreFolder(a) - scoreFolder(b);
+    if (diff !== 0) return diff;
+    return a.name.localeCompare(b.name);
+  });
+}
+
 export interface ListDriveMusicOptions {
   query?: string;
   folderId?: string | null;

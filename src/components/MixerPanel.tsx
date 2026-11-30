@@ -1,13 +1,15 @@
 import React, { useEffect } from 'react';
-import { ArrowLeftRight, Disc3, FolderOpen } from 'lucide-react';
+import { ArrowLeftRight, Disc3, FolderOpen, Headphones } from 'lucide-react';
 import { audioEngine } from '../audio/audioEngine';
 import { AutoDjStatus, ChannelEqState, DeckId, MixerState } from '../types/showlive';
 import { MixerSpectrogram } from './MixerSpectrogram';
 
 interface MixerPanelProps {
   mixer: MixerState;
+  cuePfl?: Record<DeckId, boolean>;
   autoDjStatus?: AutoDjStatus;
   onChangeChannel: (deck: DeckId, patch: Partial<ChannelEqState>) => void;
+  onToggleCuePfl?: (deck: DeckId) => void;
   onChangeCrossfader: (value: number) => void;
   onToggleAutoMix: () => void;
   onManualCrossfadeNow: () => void;
@@ -236,8 +238,10 @@ interface TwinRailFaderProps {
 
 export const MixerPanel: React.FC<MixerPanelProps> = ({
   mixer,
+  cuePfl = { A: false, B: false },
   autoDjStatus,
   onChangeChannel,
+  onToggleCuePfl,
   onChangeCrossfader,
   onToggleAutoMix,
   onManualCrossfadeNow,
@@ -412,11 +416,11 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
               {!mixer.autoMixEnabled
                 ? 'AUTO DJ'
                 : autoDjStatus?.phase === 'cueing'
-                ? 'COMPÁS SYNC'
+                ? 'PRE-SYNC'
                 : autoDjStatus?.phase === 'bass-swap'
                 ? 'BASS SWAP'
                 : autoDjStatus?.phase === 'blending'
-                ? 'MEZCLANDO'
+                ? 'CUADRADO'
                 : autoDjStatus?.phase === 'gliding'
                 ? 'BPM LOCK'
                 : 'AUTO DJ ON'}
@@ -470,28 +474,65 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
         </div>
 
         <div className="h-full flex flex-col items-center justify-center gap-0.5 py-0.5">
-          {/* Channel Blinking Stage LEDs */}
-          <div className="flex items-center justify-between w-full px-1.5">
-            <span
-              className={`w-2 h-2 rounded-full transition-all ${
-                deckAEnding
-                  ? 'bg-red-500 shadow-[0_0_10px_#EF4444] studio-led-blink'
-                  : deckAPlaying
-                  ? 'bg-[#22D3EE] shadow-[0_0_10px_#22D3EE] studio-led-beat'
-                  : 'bg-[#22D3EE]/25'
+          {/* Channel PFL Pre-escucha & Stage LEDs */}
+          <div className="flex items-center justify-between w-full px-0.5 gap-1">
+            <button
+              type="button"
+              onClick={() => onToggleCuePfl?.('A')}
+              aria-pressed={cuePfl.A}
+              title={
+                cuePfl.A
+                  ? 'Pre-escucha Deck A ACTIVA (clic para silenciar audición fuera del aire)'
+                  : 'Pre-escucha Deck A (escuchar fuera del aire antes de soltar)'
+              }
+              className={`h-4 xl:h-[18px] px-1 rounded border flex items-center gap-1 cursor-pointer transition-all ${
+                cuePfl.A
+                  ? 'bg-[#22D3EE] border-[#22D3EE] text-[#090A0E] shadow-[0_0_8px_rgba(34,211,238,0.65)]'
+                  : 'bg-[#12151E] border-white/15 text-slate-300 hover:border-[#22D3EE]/60 hover:text-[#22D3EE]'
               }`}
-              title="Luz de estado Canal A"
-            />
-            <span
-              className={`w-2 h-2 rounded-full transition-all ${
-                deckBEnding
-                  ? 'bg-red-500 shadow-[0_0_10px_#EF4444] studio-led-blink'
-                  : deckBPlaying
-                  ? 'bg-[#EC287B] shadow-[0_0_10px_#EC287B] studio-led-beat'
-                  : 'bg-[#EC287B]/25'
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full transition-all ${
+                  deckAEnding
+                    ? 'bg-red-500 shadow-[0_0_8px_#EF4444] studio-led-blink'
+                    : cuePfl.A
+                    ? 'bg-[#090A0E]'
+                    : deckAPlaying
+                    ? 'bg-[#22D3EE] shadow-[0_0_8px_#22D3EE] studio-led-beat'
+                    : 'bg-[#22D3EE]/30'
+                }`}
+              />
+              <Headphones className="w-2.5 h-2.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleCuePfl?.('B')}
+              aria-pressed={cuePfl.B}
+              title={
+                cuePfl.B
+                  ? 'Pre-escucha Deck B ACTIVA (clic para silenciar audición fuera del aire)'
+                  : 'Pre-escucha Deck B (escuchar fuera del aire antes de soltar)'
+              }
+              className={`h-4 xl:h-[18px] px-1 rounded border flex items-center gap-1 cursor-pointer transition-all ${
+                cuePfl.B
+                  ? 'bg-[#EC287B] border-[#EC287B] text-white shadow-[0_0_8px_rgba(236,40,123,0.65)]'
+                  : 'bg-[#12151E] border-white/15 text-slate-300 hover:border-[#EC287B]/60 hover:text-[#EC287B]'
               }`}
-              title="Luz de estado Canal B"
-            />
+            >
+              <Headphones className="w-2.5 h-2.5" />
+              <span
+                className={`w-1.5 h-1.5 rounded-full transition-all ${
+                  deckBEnding
+                    ? 'bg-red-500 shadow-[0_0_8px_#EF4444] studio-led-blink'
+                    : cuePfl.B
+                    ? 'bg-white'
+                    : deckBPlaying
+                    ? 'bg-[#EC287B] shadow-[0_0_8px_#EC287B] studio-led-beat'
+                    : 'bg-[#EC287B]/30'
+                }`}
+              />
+            </button>
           </div>
 
           <div className="flex-1 min-h-0 flex items-center justify-center gap-1 lg:gap-1.5 xl:gap-2">
@@ -549,9 +590,25 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
       <div className="flex md:hidden flex-1 min-h-0 items-stretch justify-between gap-1.5 px-1 py-1 rounded-md bg-[#0A0B0F]/90 border border-white/10">
         {/* CH A Column */}
         <div className="flex-1 flex flex-col items-center justify-between py-0.5 min-h-0">
-          <span className="text-[10px] font-extrabold tracking-wider text-[#22D3EE] uppercase mb-1">
-            CH A
-          </span>
+          <div className="flex items-center justify-center gap-1.5 mb-1">
+            <span className="text-[10px] font-extrabold tracking-wider text-[#22D3EE] uppercase">
+              CH A
+            </span>
+            <button
+              type="button"
+              onClick={() => onToggleCuePfl?.('A')}
+              aria-pressed={cuePfl.A}
+              title="Pre-escucha Canal A fuera del aire"
+              className={`px-1.5 py-0.5 rounded border text-[9px] font-bold flex items-center gap-1 cursor-pointer ${
+                cuePfl.A
+                  ? 'bg-[#22D3EE] border-[#22D3EE] text-[#090A0E]'
+                  : 'bg-[#12151E] border-white/15 text-slate-300'
+              }`}
+            >
+              <Headphones className="w-2.5 h-2.5" />
+              <span>CUE</span>
+            </button>
+          </div>
           <div className="flex items-center justify-center gap-1.5 sm:gap-2.5 w-full">
             <HardwareKnob
               label="mid"
@@ -637,9 +694,25 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
 
         {/* CH B Column */}
         <div className="flex-1 flex flex-col items-center justify-between py-0.5 min-h-0">
-          <span className="text-[10px] font-extrabold tracking-wider text-[#EC287B] uppercase mb-1">
-            CH B
-          </span>
+          <div className="flex items-center justify-center gap-1.5 mb-1">
+            <span className="text-[10px] font-extrabold tracking-wider text-[#EC287B] uppercase">
+              CH B
+            </span>
+            <button
+              type="button"
+              onClick={() => onToggleCuePfl?.('B')}
+              aria-pressed={cuePfl.B}
+              title="Pre-escucha Canal B fuera del aire"
+              className={`px-1.5 py-0.5 rounded border text-[9px] font-bold flex items-center gap-1 cursor-pointer ${
+                cuePfl.B
+                  ? 'bg-[#EC287B] border-[#EC287B] text-white'
+                  : 'bg-[#12151E] border-white/15 text-slate-300'
+              }`}
+            >
+              <Headphones className="w-2.5 h-2.5" />
+              <span>CUE</span>
+            </button>
+          </div>
           <div className="flex items-center justify-center gap-1.5 sm:gap-2.5 w-full">
             <HardwareKnob
               label="mid"

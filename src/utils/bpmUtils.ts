@@ -335,10 +335,16 @@ export function normalizeTrackNameKey(name: string | null | undefined): string {
     /\.(mp3|wav|ogg|oga|m4a|m4b|aac|flac|opus|wma|aiff|aif|alac|mp2|amr|ac3|dts|ape|wv|caf|mp4|webm|mkv|mov|avi|m4v|flv|3gp)$/i,
     ''
   );
+  // Strip explicit DJ BPM tags like "[128 BPM]", "(95bpm)", "- 104 BPM"
+  clean = clean
+    .replace(/\s*(?:[\[(]\s*\d{2,3}(?:\.\d{1,2})?\s*bpm\s*[\])]|[-–_]\s*\d{2,3}(?:\.\d{1,2})?\s*bpm\b)/gi, '')
+    .trim();
   // Strip trailing duplicate download/copy markers like " (1)", " [2]", " - Copia", " - Copy"
   clean = clean
     .replace(/\s*(?:\(\d+\)|\[\d+\]|[-–_]\s*(?:copia|copy)(?:\s*\d+)?)\s*$/i, '')
     .trim();
+  // Strip leading track index / BPM prefix before song title (e.g. "01 - Title", "095 - Title", "02. Title")
+  clean = clean.replace(/^\d{1,3}\s*(?:[-–_.|]|\))\s+(?=[A-Za-z\u00C0-\u024F])/, '').trim();
   // Remove diacritics, lowercase, normalize separators & spacing
   clean = clean
     .normalize('NFD')
