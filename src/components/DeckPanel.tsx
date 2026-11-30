@@ -56,6 +56,8 @@ interface DeckPanelProps {
     coroStartSec: number;
     coroMixOutSec: number;
     coroDropInSec: number;
+    mixInCueSec: number;
+    detectedKey?: string;
   }) => void;
   suggestedMixOutSec?: number | null;
 }
@@ -312,6 +314,8 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
           coroStartSec: res.coroStartSec,
           coroMixOutSec: res.coroMixOutSec,
           coroDropInSec: res.coroDropInSec,
+          mixInCueSec: res.mixInCueSec,
+          detectedKey: res.detectedKey,
         });
       });
     }

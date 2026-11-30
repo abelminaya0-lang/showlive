@@ -177,6 +177,7 @@ class ShowLiveAudioEngine {
     AudioBuffer,
     {
       introStartSec: number;
+      mixInCueSec: number;
       outroStartSec: number;
       beatOffsetSec: number;
       barOffsetSec: number;
@@ -184,6 +185,7 @@ class ShowLiveAudioEngine {
       coroMixOutSec: number;
       coroDropInSec: number;
       detectedBpm: number;
+      detectedKey?: string;
       autoBeats: 4 | 8;
     }
   >();
@@ -979,103 +981,141 @@ class ShowLiveAudioEngine {
     const ch0 = buffer.getChannelData(0);
     const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : ch0;
 
-    // Scan steady body (skipping slow ambient intro when track is > 40s) up to 38s
     const hopSamples = Math.max(64, Math.round(sr * 0.01)); // ~100 Hz hop
     const totalDur = buffer.length / sr;
-    const scanStart =
-      totalDur > 42
-        ? Math.max(startSample, Math.round(buffer.length * 0.18))
-        : startSample;
-    const maxWindow = Math.round(sr * 38);
-    let effectiveStart = scanStart;
-    if (buffer.length - effectiveStart < Math.round(sr * 10)) {
-      effectiveStart = Math.max(0, Math.min(startSample, buffer.length - Math.round(sr * 12)));
-    }
-    const analyzeSamples = Math.min(buffer.length - effectiveStart, maxWindow);
-    const numFrames = Math.floor(analyzeSamples / hopSamples);
-    if (numFrames < 150) return 100;
+    const hopRate = sr / hopSamples;
+    const minBpm = 68;
+    const maxBpm = 165;
+    const minLag = Math.max(18, Math.floor((60 / maxBpm) * hopRate));
+    const maxLag = Math.min(400, Math.ceil((60 / minBpm) * hopRate));
 
-    // Combine sub/kick lowpass envelope (~160 Hz) + wideband transient envelope
-    const lpAlpha = Math.min(0.95, Math.max(0.01, (2 * Math.PI * 160) / sr));
-    let lpState = 0;
-    const lowEnv = new Float32Array(numFrames);
-    const fullEnv = new Float32Array(numFrames);
+    const computeSegmentFlux = (segStartSample: number, segDurSec: number) => {
+      const analyzeSamples = Math.min(
+        Math.max(0, buffer.length - segStartSample),
+        Math.round(sr * segDurSec)
+      );
+      const numFrames = Math.floor(analyzeSamples / hopSamples);
+      if (numFrames < 140) return null;
 
-    for (let f = 0; f < numFrames; f++) {
-      const base = effectiveStart + f * hopSamples;
-      let sumLow = 0;
-      let sumFull = 0;
-      for (let i = 0; i < hopSamples; i++) {
-        const s = 0.5 * (ch0[base + i] + ch1[base + i]);
-        lpState += lpAlpha * (s - lpState);
-        sumLow += lpState * lpState;
-        sumFull += s * s;
+      const lpAlpha = Math.min(0.95, Math.max(0.01, (2 * Math.PI * 155) / sr));
+      let lpState = 0;
+      const lowEnv = new Float32Array(numFrames);
+      const fullEnv = new Float32Array(numFrames);
+
+      for (let f = 0; f < numFrames; f++) {
+        const base = segStartSample + f * hopSamples;
+        let sumLow = 0;
+        let sumFull = 0;
+        for (let i = 0; i < hopSamples; i++) {
+          const s = 0.5 * (ch0[base + i] + ch1[base + i]);
+          lpState += lpAlpha * (s - lpState);
+          sumLow += lpState * lpState;
+          sumFull += s * s;
+        }
+        lowEnv[f] = Math.sqrt(sumLow / hopSamples);
+        fullEnv[f] = Math.sqrt(sumFull / hopSamples);
       }
-      lowEnv[f] = Math.sqrt(sumLow / hopSamples);
-      fullEnv[f] = Math.sqrt(sumFull / hopSamples);
+
+      const flux = new Float32Array(numFrames);
+      const lowFlux = new Float32Array(numFrames);
+      for (let f = 1; f < numFrames; f++) {
+        const dLow = Math.max(0, lowEnv[f] - lowEnv[f - 1]);
+        const dFull = Math.max(0, fullEnv[f] - fullEnv[f - 1]);
+        lowFlux[f] = dLow;
+        flux[f] = dLow * 0.74 + dFull * 0.26;
+      }
+      return { flux, lowFlux, numFrames };
+    };
+
+    const segments: Array<{ start: number; dur: number }> = [];
+    if (totalDur > 68) {
+      segments.push({ start: Math.max(startSample, Math.round(buffer.length * 0.18)), dur: 28 });
+      segments.push({ start: Math.round(buffer.length * 0.52), dur: 28 });
+    } else if (totalDur > 36) {
+      segments.push({ start: Math.max(startSample, Math.round(buffer.length * 0.16)), dur: 32 });
+    } else {
+      segments.push({ start: Math.max(0, Math.min(startSample, Math.max(0, buffer.length - Math.round(sr * 12)))), dur: 32 });
     }
 
-    // Positive onset flux weighted heavily toward kick/bass drum hits
-    const flux = new Float32Array(numFrames);
-    for (let f = 1; f < numFrames; f++) {
-      const dLow = Math.max(0, lowEnv[f] - lowEnv[f - 1]);
-      const dFull = Math.max(0, fullEnv[f] - fullEnv[f - 1]);
-      flux[f] = dLow * 0.72 + dFull * 0.28;
+    const combinedScores = new Float64Array(maxLag + 2);
+    const kickScores = new Float64Array(maxLag + 2);
+    let validSegs = 0;
+
+    for (const seg of segments) {
+      const parsed = computeSegmentFlux(seg.start, seg.dur);
+      if (!parsed) continue;
+      validSegs++;
+      const { flux, lowFlux, numFrames } = parsed;
+      const segMaxLag = Math.min(numFrames - 10, maxLag);
+
+      for (let lag = minLag; lag <= segMaxLag; lag++) {
+        let ac = 0;
+        let kac = 0;
+        const limit = numFrames - lag;
+        for (let i = 0; i < limit; i++) {
+          ac += flux[i] * flux[i + lag];
+          kac += lowFlux[i] * lowFlux[i + lag];
+        }
+        const lag2 = lag * 2;
+        if (lag2 < numFrames) {
+          let ac2 = 0;
+          const lim2 = numFrames - lag2;
+          for (let i = 0; i < lim2; i++) {
+            ac2 += flux[i] * flux[i + lag2];
+          }
+          ac += ac2 * 0.62;
+        }
+        const lag4 = lag * 4;
+        if (lag4 < numFrames) {
+          let ac4 = 0;
+          const lim4 = numFrames - lag4;
+          for (let i = 0; i < lim4; i++) {
+            ac4 += flux[i] * flux[i + lag4];
+          }
+          ac += ac4 * 0.45;
+        }
+
+        const bpm = (60 * hopRate) / lag;
+        const prior = bpm >= 80 && bpm <= 138 ? 1.16 : 0.96;
+        combinedScores[lag] += (ac / Math.max(1, limit)) * prior;
+        kickScores[lag] += kac / Math.max(1, limit);
+      }
     }
 
-    const hopRate = sr / hopSamples; // ~100 Hz
-    const minBpm = 70;
-    const maxBpm = 162;
-    const minLag = Math.max(20, Math.floor((60 / maxBpm) * hopRate));
-    const maxLag = Math.min(numFrames - 10, Math.ceil((60 / minBpm) * hopRate));
-    if (maxLag <= minLag) return 100;
+    if (validSegs === 0) return 100;
 
-    const scores = new Float32Array(maxLag + 2);
     let bestLag = minLag;
     let bestScore = -1;
-
     for (let lag = minLag; lag <= maxLag; lag++) {
-      let ac = 0;
-      const limit = numFrames - lag;
-      for (let i = 0; i < limit; i++) {
-        ac += flux[i] * flux[i + lag];
-      }
-      const lag2 = lag * 2;
-      if (lag2 < numFrames) {
-        let ac2 = 0;
-        const lim2 = numFrames - lag2;
-        for (let i = 0; i < lim2; i++) {
-          ac2 += flux[i] * flux[i + lag2];
-        }
-        ac += ac2 * 0.6;
-      }
-      const lag4 = lag * 4;
-      if (lag4 < numFrames) {
-        let ac4 = 0;
-        const lim4 = numFrames - lag4;
-        for (let i = 0; i < lim4; i++) {
-          ac4 += flux[i] * flux[i + lag4];
-        }
-        ac += ac4 * 0.45;
-      }
-
-      const bpm = (60 * hopRate) / lag;
-      const prior = bpm >= 82 && bpm <= 138 ? 1.15 : 0.95;
-      const score = (ac / Math.max(1, limit)) * prior;
-      scores[lag] = score;
-
-      if (score > bestScore) {
-        bestScore = score;
+      if (combinedScores[lag] > bestScore) {
+        bestScore = combinedScores[lag];
         bestLag = lag;
+      }
+    }
+
+    // Half/double-time octave disambiguation using sub-bass kick periodicity
+    const doubleLag = bestLag * 2;
+    if (doubleLag <= maxLag) {
+      const doubleBpm = (60 * hopRate) / doubleLag;
+      if (doubleBpm >= 72 && doubleBpm <= 136 && kickScores[doubleLag] > kickScores[bestLag] * 0.92 && combinedScores[doubleLag] > bestScore * 0.8) {
+        bestLag = doubleLag;
+        bestScore = combinedScores[doubleLag];
+      }
+    }
+    const halfLag = Math.round(bestLag / 2);
+    if (halfLag >= minLag && (60 * hopRate) / bestLag < 74) {
+      const halfBpm = (60 * hopRate) / halfLag;
+      if (halfBpm >= 115 && halfBpm <= 148 && kickScores[halfLag] > kickScores[bestLag] * 0.96 && combinedScores[halfLag] > bestScore * 0.82) {
+        bestLag = halfLag;
       }
     }
 
     // Parabolic sub-sample peak refinement for 0.1 BPM accuracy
     let refinedLag = bestLag;
     if (bestLag > minLag && bestLag < maxLag) {
-      const y1 = scores[bestLag - 1];
-      const y2 = scores[bestLag];
-      const y3 = scores[bestLag + 1];
+      const y1 = combinedScores[bestLag - 1];
+      const y2 = combinedScores[bestLag];
+      const y3 = combinedScores[bestLag + 1];
       const denom = 2 * (y1 - 2 * y2 + y3);
       if (Math.abs(denom) > 1e-12) {
         const delta = Math.max(-0.5, Math.min(0.5, (y1 - y3) / denom));
@@ -1413,13 +1453,167 @@ class ShowLiveAudioEngine {
 
     const rawMixOutSec = Math.min(maxMixOutSec, Math.max(minMixOutSec, coroEndB * blockSec));
     const coroStartSec = snapToBar(rawCoroStartSec, introBeatSec + 1, maxMixOutSec);
-    const coroMixOutSec = snapToBar(rawMixOutSec, minMixOutSec, maxMixOutSec);
+    // Align mix-out cleanly to an even 2-bar (8-beat) musical phrase relative to coroStartSec ("cuadratura")
+    const phraseUnit = barSec * 2;
+    const phraseSteps = Math.max(1, Math.round((rawMixOutSec - coroStartSec) / phraseUnit));
+    const phrasedMixOut = coroStartSec + phraseSteps * phraseUnit;
+    const coroMixOutSec =
+      phrasedMixOut >= minMixOutSec && phrasedMixOut <= maxMixOutSec
+        ? Number(phrasedMixOut.toFixed(3))
+        : snapToBar(rawMixOutSec, minMixOutSec, maxMixOutSec);
 
     return {
       coroStartSec,
       coroMixOutSec,
       coroDropInSec,
     };
+  }
+
+  /**
+   * Locates Beat-1 of the first 4-beat compás where percussive kick/bass energy locks in,
+   * avoiding silent pads or drumless acapella intros when mixing two grooves live.
+   */
+  private detectMixInCueSec(
+    buffer: AudioBuffer,
+    introBeatSec: number,
+    barOffsetSec: number,
+    bpm: number
+  ): number {
+    const sr = buffer.sampleRate;
+    const duration = buffer.length / sr;
+    const beatPeriod = 60 / Math.max(55, Math.min(180, bpm || 100));
+    const barSec = beatPeriod * 4;
+    if (duration < barSec * 3) return introBeatSec;
+
+    const ch0 = buffer.getChannelData(0);
+    const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : ch0;
+
+    // Sample-rate-stable ~130 Hz lowpass kick/bass estimator (effSr ~ 2200 Hz, alpha <= 0.42)
+    const stride = Math.max(1, Math.floor(sr / 2200));
+    const effSr = sr / stride;
+    const lpAlpha = Math.min(0.42, Math.max(0.02, (2 * Math.PI * 130) / effSr));
+
+    const measureBarKickScore = (barStartSec: number): number => {
+      const startSample = Math.max(0, Math.round(barStartSec * sr));
+      // Trim 80ms from bar tail so next bar's Beat-1 transient never bleeds into this bar
+      const windowSec = Math.max(0.4, barSec - 0.08);
+      const lenSamples = Math.min(buffer.length - startSample, Math.round(windowSec * sr));
+      if (lenSamples < stride * 16) return 0;
+
+      let lp = 0;
+      let sumSq = 0;
+      let peakLow = 0;
+      let count = 0;
+      for (let i = 0; i < lenSamples; i += stride) {
+        const s = 0.5 * (ch0[startSample + i] + ch1[startSample + i]);
+        lp += lpAlpha * (s - lp);
+        const absLp = Math.abs(lp);
+        if (absLp > peakLow) peakLow = absLp;
+        sumSq += lp * lp;
+        count++;
+      }
+      const rmsLow = Math.sqrt(sumSq / Math.max(1, count));
+      // Blend RMS + kick peak so drumless ambient pads score low compared to real kick bars
+      return rmsLow * 0.6 + peakLow * 0.4;
+    };
+
+    // Reference groove kick energy across 25%..65% of the track
+    const refBars: number[] = [];
+    for (let frac = 0.25; frac <= 0.65; frac += 0.1) {
+      refBars.push(measureBarKickScore(duration * frac));
+    }
+    refBars.sort((a, b) => a - b);
+    const refKickScore = refBars[Math.floor(refBars.length / 2)] || 0;
+    if (refKickScore < 0.008) return introBeatSec;
+
+    const maxSearchSec = Math.min(duration * 0.35, 32);
+    const kickThresh = refKickScore * 0.48;
+    let k = Math.max(0, Math.ceil((introBeatSec - 0.05 - barOffsetSec) / barSec));
+    while (true) {
+      const tBar = barOffsetSec + k * barSec;
+      if (tBar > maxSearchSec) break;
+      if (measureBarKickScore(tBar) >= kickThresh) {
+        return Number(Math.max(0, tBar).toFixed(3));
+      }
+      k++;
+    }
+    return introBeatSec;
+  }
+
+  /**
+   * Fast Goertzel 12-pitch chroma + Krumhansl-Schmuckler major/minor key estimation.
+   */
+  private detectMusicalKeyFromBuffer(buffer: AudioBuffer): string | undefined {
+    const sr = buffer.sampleRate;
+    const duration = buffer.length / sr;
+    if (duration < 6) return undefined;
+
+    const ch0 = buffer.getChannelData(0);
+    const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : ch0;
+
+    // Sample up to 16 seconds from the middle body at ~4410 Hz effective rate
+    const decim = Math.max(1, Math.floor(sr / 4410));
+    const effSr = sr / decim;
+    const startSample = Math.round(buffer.length * 0.25);
+    const endSample = Math.min(buffer.length, startSample + Math.round(sr * 16));
+    const winN = 1024;
+    const chroma = new Float64Array(12);
+
+    // Goertzel coefficients across octaves C3 (130.81 Hz) .. B4 (987.77 Hz)
+    const freqs: Array<{ pc: number; coeff: number }> = [];
+    for (let midi = 48; midi <= 71; midi++) {
+      const hz = 440 * Math.pow(2, (midi - 69) / 12);
+      const omega = (2 * Math.PI * hz) / effSr;
+      freqs.push({ pc: ((midi % 12) + 12) % 12, coeff: 2 * Math.cos(omega) });
+    }
+
+    const step = winN * decim;
+    for (let pos = startSample; pos + step < endSample; pos += step * 2) {
+      for (const { pc, coeff } of freqs) {
+        let q1 = 0;
+        let q2 = 0;
+        for (let i = 0; i < winN; i++) {
+          const idx = pos + i * decim;
+          const s = 0.5 * (ch0[idx] + ch1[idx]);
+          const q0 = coeff * q1 - q2 + s;
+          q2 = q1;
+          q1 = q0;
+        }
+        const power = Math.max(0, q1 * q1 + q2 * q2 - q1 * q2 * coeff);
+        chroma[pc] += Math.sqrt(power);
+      }
+    }
+
+    const sumChroma = chroma.reduce((a, b) => a + b, 0);
+    if (sumChroma <= 1e-6) return undefined;
+
+    const majorProf = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+    const minorProf = [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+    const noteNames = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'G#', 'A', 'Bb', 'B'];
+
+    const correlate = (prof: number[], root: number) => {
+      let num = 0;
+      for (let i = 0; i < 12; i++) {
+        num += chroma[(i + root) % 12] * prof[i];
+      }
+      return num;
+    };
+
+    let bestKey = 'C';
+    let bestCorr = -1;
+    for (let root = 0; root < 12; root++) {
+      const maj = correlate(majorProf, root);
+      if (maj > bestCorr) {
+        bestCorr = maj;
+        bestKey = noteNames[root];
+      }
+      const min = correlate(minorProf, root);
+      if (min > bestCorr) {
+        bestCorr = min;
+        bestKey = `${noteNames[root]}m`;
+      }
+    }
+    return bestKey;
   }
 
   private detectBestLoopBeats(
@@ -1552,6 +1746,7 @@ class ShowLiveAudioEngine {
 
   public analyzeBufferIntro(buffer: AudioBuffer): {
     introStartSec: number;
+    mixInCueSec: number;
     outroStartSec: number;
     beatOffsetSec: number;
     barOffsetSec: number;
@@ -1559,6 +1754,7 @@ class ShowLiveAudioEngine {
     coroMixOutSec: number;
     coroDropInSec: number;
     detectedBpm: number;
+    detectedKey?: string;
     autoBeats: 4 | 8;
   } {
     const cached = this.bufferAnalysisCache.get(buffer);
@@ -1576,6 +1772,12 @@ class ShowLiveAudioEngine {
       Math.round(snappedIntroSec * buffer.sampleRate)
     );
     const autoBeats = this.detectBestLoopBeats(buffer, snappedIntroSample, detectedBpm);
+    const mixInCueSec = this.detectMixInCueSec(
+      buffer,
+      snappedIntroSec,
+      barOffsetSec,
+      detectedBpm
+    );
     const outroSample = this.detectOutroStartSample(
       buffer,
       snappedIntroSample,
@@ -1588,9 +1790,11 @@ class ShowLiveAudioEngine {
       barOffsetSec,
       detectedBpm
     );
+    const detectedKey = this.detectMusicalKeyFromBuffer(buffer);
 
     const result = {
       introStartSec: snappedIntroSec,
+      mixInCueSec,
       outroStartSec: Number((outroSample / buffer.sampleRate).toFixed(3)),
       beatOffsetSec,
       barOffsetSec,
@@ -1598,6 +1802,7 @@ class ShowLiveAudioEngine {
       coroMixOutSec,
       coroDropInSec,
       detectedBpm,
+      detectedKey,
       autoBeats,
     };
     this.bufferAnalysisCache.set(buffer, result);
@@ -1606,6 +1811,7 @@ class ShowLiveAudioEngine {
 
   public async analyzeAudioUrl(url: string): Promise<{
     introStartSec: number;
+    mixInCueSec: number;
     outroStartSec: number;
     beatOffsetSec: number;
     barOffsetSec: number;
@@ -1613,6 +1819,7 @@ class ShowLiveAudioEngine {
     coroMixOutSec: number;
     coroDropInSec: number;
     detectedBpm: number;
+    detectedKey?: string;
     autoBeats: 4 | 8;
   } | null> {
     if (!url) return null;
@@ -1694,6 +1901,7 @@ class ShowLiveAudioEngine {
     this.urlBufferCache.set(clipUrl, clipBuf);
     this.bufferAnalysisCache.set(clipBuf, {
       introStartSec,
+      mixInCueSec: introStartSec,
       outroStartSec: Math.max(introStartSec + 2, clipEndSec - 2),
       beatOffsetSec: introStartSec,
       barOffsetSec: introStartSec,
@@ -1701,6 +1909,7 @@ class ShowLiveAudioEngine {
       coroMixOutSec: Math.max(introStartSec + 2, clipEndSec - 2),
       coroDropInSec: introStartSec,
       detectedBpm,
+      detectedKey: analysis.detectedKey,
       autoBeats,
     });
 

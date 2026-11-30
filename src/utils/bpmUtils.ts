@@ -1,4 +1,5 @@
 import { DriveMusicFile } from '../types/showlive';
+import { evaluateHarmonicCompatibility } from './musicalNotes';
 
 /**
  * Extracts BPM from DJ-formatted track filenames, e.g.:
@@ -307,12 +308,13 @@ export interface AutoDjCandidateLike {
   id: string;
   name: string;
   bpm?: number | null;
+  musicalKey?: string;
 }
 
 /**
  * Picks the smartest next song from a folder for Auto DJ:
- * avoids repeats until the whole folder has played, and picks the closest
- * beatmatch-compatible BPM so transitions sound seamless like a real club DJ.
+ * avoids repeats until the whole folder has played, picks the closest
+ * beatmatch-compatible BPM, and uses Camelot harmonic key compatibility as a tie-breaker.
  */
 export function pickNextAutoDjCandidate<T extends AutoDjCandidateLike>(
   pool: T[],
@@ -320,12 +322,13 @@ export function pickNextAutoDjCandidate<T extends AutoDjCandidateLike>(
     currentId?: string | null;
     excludeId?: string | null;
     outgoingBpm?: number | null;
+    outgoingKey?: string | null;
     playedIds?: Set<string>;
   }
 ): { item: T; sync: TempoSyncResult; resetCycle: boolean } | null {
   if (!pool || pool.length === 0) return null;
 
-  const { currentId, excludeId, outgoingBpm, playedIds } = options;
+  const { currentId, excludeId, outgoingBpm, outgoingKey, playedIds } = options;
 
   let unplayed = pool.filter(
     (item) =>
@@ -367,13 +370,22 @@ export function pickNextAutoDjCandidate<T extends AutoDjCandidateLike>(
   unplayed.forEach((item, idx) => {
     const candBpm = item.bpm ?? extractBpmFromTrackName(item.name);
     const sync = computeTempoSync(refBpm, candBpm);
-    // Prefer known BPMs with minimal tempo stretch, gentle tie-breaker by folder order
+    // Prefer known BPMs with minimal tempo stretch, reward Camelot harmonic matches
     const unknownPenalty = candBpm ? 0 : 0.22;
     const incompatiblePenalty = sync.compatible ? 0 : 1.5;
     const modePenalty = sync.mode === 'double' || sync.mode === 'half' ? 0.05 : 0;
-    const orderBias = idx * 0.002;
+    const harmonicBonus =
+      outgoingKey && item.musicalKey
+        ? evaluateHarmonicCompatibility(outgoingKey, item.musicalKey) * 0.015
+        : 0;
+    const orderBias = idx * 0.0015;
     const cost =
-      Math.abs(1 - sync.ratio) + unknownPenalty + incompatiblePenalty + modePenalty + orderBias;
+      Math.abs(1 - sync.ratio) +
+      unknownPenalty +
+      incompatiblePenalty +
+      modePenalty +
+      orderBias -
+      harmonicBonus;
 
     if (cost < bestCost) {
       bestCost = cost;

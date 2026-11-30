@@ -44,6 +44,7 @@ export interface TrackItem {
   hasAiLyrics: boolean;
   lyrics?: LyricLine[];
   introStartSec?: number;
+  mixInCueSec?: number;
   outroStartSec?: number;
   beatOffsetSec?: number;
   barOffsetSec?: number;

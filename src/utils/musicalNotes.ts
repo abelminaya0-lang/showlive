@@ -95,3 +95,29 @@ export function shortestSemitoneDelta(baseIndex: number, targetIndex: number): n
   if (diff > 6) diff -= 12;
   return diff;
 }
+
+/**
+ * Evaluates DJ harmonic mixing compatibility (Camelot wheel / circle of fifths) in [0..1].
+ * 1.0 = exact match or relative major/minor, 0.85 = fifth (+/-7 semitones),
+ * 0.55 = +/-2 semitone energy boost, 0.25 = neutral, 0.0 = semitone clash.
+ */
+export function evaluateHarmonicCompatibility(keyA?: string, keyB?: string): number {
+  if (!keyA || !keyB) return 0.3;
+  const a = parseMusicalKey(keyA);
+  const b = parseMusicalKey(keyB);
+
+  if (a.rootIndex === b.rootIndex && a.isMinor === b.isMinor) return 1.0;
+
+  // Relative major/minor pair (e.g. C major <-> A minor)
+  const aMajorIdx = a.isMinor ? (a.rootIndex + 3) % 12 : a.rootIndex;
+  const bMajorIdx = b.isMinor ? (b.rootIndex + 3) % 12 : b.rootIndex;
+  if (aMajorIdx === bMajorIdx) return 0.96;
+
+  // Fifths (+/- 7 semitones) within same mode
+  const diff = Math.abs(shortestSemitoneDelta(aMajorIdx, bMajorIdx));
+  if (diff === 5) return 0.85; // 5 or 7 semitones = circle of fifths neighbors
+  if (diff === 2) return 0.58; // +/-2 semitones energy lift
+  if (diff === 1 || diff === 6) return 0.0; // harmonic clash
+  return 0.25;
+}
+
