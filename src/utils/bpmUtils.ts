@@ -270,7 +270,7 @@ export function computeTempoSync(
   return {
     compatible: naturalCompatible,
     ratio: clampedRatio,
-    targetBpm: naturalCompatible ? Math.round(out * 10) / 10 : Math.round(inc * 10) / 10,
+    targetBpm: Math.round(inc * clampedRatio * 10) / 10,
     incomingBaseBpm: Math.round(inc * 10) / 10,
     effectiveIncomingBpm: naturalCompatible
       ? Math.round(best.effBpm * 10) / 10

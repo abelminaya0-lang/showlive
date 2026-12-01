@@ -2658,18 +2658,18 @@ export default function App() {
             inMid = -4.5;
             inHigh = -3.0;
             inFilter = 0.22;
-          } else if (t < 0.44) {
+          } else if (t < 0.4) {
             nextPhase = 'blending';
-            const p2 = (t - 0.24) / 0.2;
+            const p2 = (t - 0.24) / 0.16;
             inLow = Number((-24 + 8 * p2).toFixed(1));
             inMid = Number((-4.5 + 2.5 * p2).toFixed(1));
             inHigh = Number((-3.0 + 2.5 * p2).toFixed(1));
             inFilter = Number((0.22 - 0.16 * p2).toFixed(2));
             outHigh = Number((startFromEq.high - 2.0 * p2).toFixed(1));
             outMid = Number((startFromEq.mid - 2.0 * p2).toFixed(1));
-          } else if (t <= 0.56) {
+          } else if (t <= 0.62) {
             nextPhase = 'bass-swap';
-            const s = (t - 0.44) / 0.12;
+            const s = (t - 0.4) / 0.22;
             const smoothS = s * s * (3 - 2 * s);
             inLow = Number((-16 + 16 * smoothS).toFixed(1));
             outLow = Number((startFromEq.low + (-24 - startFromEq.low) * smoothS).toFixed(1));
@@ -2680,7 +2680,7 @@ export default function App() {
             outHigh = Number((startFromEq.high - 2.0 - 2.0 * smoothS).toFixed(1));
           } else {
             nextPhase = 'gliding';
-            const sExit = (t - 0.56) / 0.44;
+            const sExit = (t - 0.62) / 0.38;
             inLow = 0;
             inMid = 0;
             inHigh = 0;
@@ -2724,7 +2724,7 @@ export default function App() {
               syncedBpm:
                 Math.abs(baseToRate - 1) <= 0.004
                   ? null
-                  : Math.round(masterBpm * 10) / 10,
+                  : Math.round(toBaseBpm * baseToRate * 10) / 10,
             }));
             setMixer((prev) => ({
               ...prev,
