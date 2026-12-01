@@ -51,6 +51,20 @@ export interface TrackItem {
   coroStartSec?: number;
   coroMixOutSec?: number;
   coroDropInSec?: number;
+  bpmConfidence?: number;
+  gridConfidence?: number;
+  keyConfidence?: number;
+  isVariableTempo?: boolean;
+  bpmRange?: [number, number];
+  segmentBpms?: Array<{ timeSec: number; bpm: number; clarity: number }>;
+  grooveProfile?: 'four-on-floor' | 'dembow' | 'latin-perc' | 'halftime-urban' | 'free-melodic';
+  normGainDb?: number;
+  frameStepSec?: number;
+  energyCurve?: number[];
+  bassCurve?: number[];
+  vocalCurve?: number[];
+  breaksSec?: number[];
+  dropsSec?: number[];
   demoPreset?: {
     bpm: number;
     rootMidi: number;

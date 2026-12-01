@@ -96,28 +96,112 @@ export function shortestSemitoneDelta(baseIndex: number, targetIndex: number): n
   return diff;
 }
 
+const CAMELOT_MAJOR_BY_PC: Record<number, number> = {
+  0: 8,  // C  -> 8B
+  1: 3,  // C#/Db -> 3B
+  2: 10, // D  -> 10B
+  3: 5,  // Eb -> 5B
+  4: 12, // E  -> 12B
+  5: 7,  // F  -> 7B
+  6: 2,  // F#/Gb -> 2B
+  7: 9,  // G  -> 9B
+  8: 4,  // G#/Ab -> 4B
+  9: 11, // A  -> 11B
+  10: 6, // Bb -> 6B
+  11: 1, // B  -> 1B
+};
+
+const CAMELOT_MINOR_BY_PC: Record<number, number> = {
+  0: 5,  // Cm  -> 5A
+  1: 12, // C#m -> 12A
+  2: 7,  // Dm  -> 7A
+  3: 2,  // Ebm/D#m -> 2A
+  4: 9,  // Em  -> 9A
+  5: 4,  // Fm  -> 4A
+  6: 11, // F#m -> 11A
+  7: 6,  // Gm  -> 6A
+  8: 1,  // G#m/Abm -> 1A
+  9: 8,  // Am  -> 8A
+  10: 3, // Bbm -> 3A
+  11: 10,// Bm  -> 10A
+};
+
+export function toCamelotCode(rawKey?: string): string {
+  if (!rawKey || !rawKey.trim()) return '8B';
+  const trimmed = rawKey.trim().toUpperCase();
+  if (/^(1[0-2]|[1-9])[AB]$/.test(trimmed)) {
+    return trimmed;
+  }
+  const parsed = parseMusicalKey(rawKey);
+  const num = parsed.isMinor
+    ? CAMELOT_MINOR_BY_PC[parsed.rootIndex]
+    : CAMELOT_MAJOR_BY_PC[parsed.rootIndex];
+  return `${num ?? 8}${parsed.isMinor ? 'A' : 'B'}`;
+}
+
+export function parseCamelotCode(rawKey?: string): {
+  num: number;
+  letter: 'A' | 'B';
+  code: string;
+} {
+  const code = toCamelotCode(rawKey);
+  const letter = code.endsWith('A') ? 'A' : 'B';
+  const num = Math.max(1, Math.min(12, parseInt(code, 10) || 8));
+  return { num, letter, code };
+}
+
 /**
  * Evaluates DJ harmonic mixing compatibility (Camelot wheel / circle of fifths) in [0..1].
  * 1.0 = exact match or relative major/minor, 0.85 = fifth (+/-7 semitones),
- * 0.55 = +/-2 semitone energy boost, 0.25 = neutral, 0.0 = semitone clash.
+ * 0.58 = +/-2 semitone energy boost, 0.25 = neutral, 0.0 = semitone clash.
  */
 export function evaluateHarmonicCompatibility(keyA?: string, keyB?: string): number {
-  if (!keyA || !keyB) return 0.3;
-  const a = parseMusicalKey(keyA);
-  const b = parseMusicalKey(keyB);
+  if (!keyA || !keyB) return 0.35;
+  const cA = parseCamelotCode(keyA);
+  const cB = parseCamelotCode(keyB);
 
-  if (a.rootIndex === b.rootIndex && a.isMinor === b.isMinor) return 1.0;
+  if (cA.num === cB.num && cA.letter === cB.letter) return 1.0; // Exact Camelot match
+  if (cA.num === cB.num && cA.letter !== cB.letter) return 0.96; // Relative major/minor (e.g. 8A <-> 8B)
 
-  // Relative major/minor pair (e.g. C major <-> A minor)
-  const aMajorIdx = a.isMinor ? (a.rootIndex + 3) % 12 : a.rootIndex;
-  const bMajorIdx = b.isMinor ? (b.rootIndex + 3) % 12 : b.rootIndex;
-  if (aMajorIdx === bMajorIdx) return 0.96;
-
-  // Fifths (+/- 7 semitones) within same mode
-  const diff = Math.abs(shortestSemitoneDelta(aMajorIdx, bMajorIdx));
-  if (diff === 5) return 0.85; // 5 or 7 semitones = circle of fifths neighbors
-  if (diff === 2) return 0.58; // +/-2 semitones energy lift
-  if (diff === 1 || diff === 6) return 0.0; // harmonic clash
-  return 0.25;
+  const wheelDist = Math.min(
+    Math.abs(cA.num - cB.num),
+    12 - Math.abs(cA.num - cB.num)
+  );
+  if (cA.letter === cB.letter && wheelDist === 1) return 0.88; // Adjacent 5th (+1/-1)
+  if (cA.letter === cB.letter && wheelDist === 2) return 0.64; // Energy boost (+2/-2)
+  if (cA.letter !== cB.letter && wheelDist === 1) return 0.52; // Diagonal relative neighbor
+  if (wheelDist >= 5) return 0.12; // Tritone / clash
+  return 0.3;
 }
+
+export function getHarmonicRelationLabel(
+  keyA?: string,
+  keyB?: string
+): { score: number; label: string; compatible: boolean } {
+  if (!keyA || !keyB) {
+    return { score: 0.35, label: 'Tonalidad sin confirmar', compatible: true };
+  }
+  const cA = parseCamelotCode(keyA);
+  const cB = parseCamelotCode(keyB);
+  const score = evaluateHarmonicCompatibility(keyA, keyB);
+  if (cA.code === cB.code) {
+    return { score, label: `Armónico Exacto (${cA.code})`, compatible: true };
+  }
+  if (cA.num === cB.num) {
+    return { score, label: `Relativa ${cA.code} ↔ ${cB.code}`, compatible: true };
+  }
+  const wheelDist = Math.min(Math.abs(cA.num - cB.num), 12 - Math.abs(cA.num - cB.num));
+  if (cA.letter === cB.letter && wheelDist === 1) {
+    return { score, label: `Quinta ${cA.code} → ${cB.code}`, compatible: true };
+  }
+  if (score >= 0.52) {
+    return { score, label: `Boost Armónico ${cA.code} → ${cB.code}`, compatible: true };
+  }
+  return {
+    score,
+    label: `Choque Tonal ${cA.code} → ${cB.code}`,
+    compatible: false,
+  };
+}
+
 

@@ -1,8 +1,9 @@
-import { Playlist, SamplerBank, TrackItem } from '../types/showlive';
+import { Playlist, SamplerBank, TrackAnalysisProfile, TrackItem } from '../types/showlive';
 
 const DB_NAME = 'showlive_local_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const BLOB_STORE = 'media_blobs';
+const ANALYSIS_STORE = 'track_analysis_cache';
 const STATE_KEY = 'showlive_library_state_v1';
 
 export interface PersistedLibraryState {
@@ -23,6 +24,9 @@ function openDb(): Promise<IDBDatabase> {
         if (!db.objectStoreNames.contains(BLOB_STORE)) {
           db.createObjectStore(BLOB_STORE);
         }
+        if (!db.objectStoreNames.contains(ANALYSIS_STORE)) {
+          db.createObjectStore(ANALYSIS_STORE);
+        }
       };
       req.onsuccess = () => {
         const db = req.result;
@@ -38,6 +42,50 @@ function openDb(): Promise<IDBDatabase> {
     });
   }
   return dbPromise;
+}
+
+export function buildTrackAnalysisSignature(track: {
+  id?: string;
+  name: string;
+  durationSec?: number;
+}): string {
+  const dur = Math.round((track.durationSec || 0) * 10) / 10;
+  return `v2:${track.name.trim().toLowerCase()}|${dur}|${track.id || ''}`;
+}
+
+export async function saveTrackAnalysisProfile(
+  signature: string,
+  profile: TrackAnalysisProfile
+): Promise<void> {
+  if (!signature || typeof indexedDB === 'undefined') return;
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(ANALYSIS_STORE, 'readwrite');
+      tx.objectStore(ANALYSIS_STORE).put(profile, signature);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore IndexedDB errors
+  }
+}
+
+export async function getTrackAnalysisProfile(
+  signature: string
+): Promise<TrackAnalysisProfile | null> {
+  if (!signature || typeof indexedDB === 'undefined') return null;
+  try {
+    const db = await openDb();
+    return await new Promise<TrackAnalysisProfile | null>((resolve, reject) => {
+      const tx = db.transaction(ANALYSIS_STORE, 'readonly');
+      const req = tx.objectStore(ANALYSIS_STORE).get(signature);
+      req.onsuccess = () => resolve((req.result as TrackAnalysisProfile) || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  }
 }
 
 export async function saveMediaBlob(key: string, blob: Blob): Promise<void> {

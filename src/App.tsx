@@ -62,6 +62,11 @@ import {
   normalizeTrackNameKey,
   pickNextAutoDjCandidate,
 } from './utils/bpmUtils';
+import {
+  DjTransitionPlan,
+  getInterpolatedBpmAt,
+  planDjTransition,
+} from './audio/djDecisionEngine';
 
 const loadDeckPanel = () => import('./components/DeckPanel');
 const loadDualWaveformStrip = () => import('./components/DualWaveformStrip');
@@ -269,6 +274,7 @@ export default function App() {
   const autoDjVisitedDriveFolderIdsRef = useRef<Set<string>>(new Set());
   const autoDjDriveAdvancePromiseRef = useRef<Promise<AutoDjPoolEntry[] | null> | null>(null);
   const autoDjPreloadKeyRef = useRef<string | null>(null);
+  const standbyPlanRef = useRef<{ pairKey: string; plan: DjTransitionPlan } | null>(null);
   const deckConsumedRef = useRef<Record<DeckId, boolean>>({ A: false, B: false });
   const hydratedUidRef = useRef<string | null>(null);
   const loggedEntryForUidRef = useRef<string | null>(null);
@@ -899,20 +905,108 @@ export default function App() {
   const handleLoadToDeck = async (track: TrackItem, deckId: DeckId) => {
     audioEngine.resume();
     deckConsumedRef.current[deckId] = false;
-    const readyTrack = await resolveTrackMediaUrl(track);
+    let readyTrack = await resolveTrackMediaUrl(track);
+    const mediaUrl = readyTrack.videoUrl || readyTrack.audioUrl || '';
+    if (
+      mediaUrl &&
+      (!readyTrack.bpm ||
+        readyTrack.barOffsetSec === undefined ||
+        readyTrack.vocalCurve === undefined ||
+        readyTrack.normGainDb === undefined)
+    ) {
+      const analysis = await audioEngine.analyzeAudioUrl(mediaUrl);
+      if (analysis) {
+        const explicitBpm = hasExplicitBpmTag(readyTrack.name)
+          ? extractBpmFromTrackName(readyTrack.name)
+          : null;
+        readyTrack = {
+          ...readyTrack,
+          bpm: explicitBpm || analysis.detectedBpm || readyTrack.bpm,
+          musicalKey: readyTrack.musicalKey || analysis.detectedKey,
+          introStartSec: readyTrack.introStartSec ?? analysis.introStartSec,
+          outroStartSec: readyTrack.outroStartSec ?? analysis.outroStartSec,
+          beatOffsetSec: readyTrack.beatOffsetSec ?? analysis.beatOffsetSec,
+          barOffsetSec: readyTrack.barOffsetSec ?? analysis.barOffsetSec,
+          coroStartSec: readyTrack.coroStartSec ?? analysis.coroStartSec,
+          coroMixOutSec: readyTrack.coroMixOutSec ?? analysis.coroMixOutSec,
+          coroDropInSec: readyTrack.coroDropInSec ?? analysis.coroDropInSec,
+          mixInCueSec: readyTrack.mixInCueSec ?? analysis.mixInCueSec,
+          bpmConfidence: analysis.bpmConfidence,
+          gridConfidence: analysis.gridConfidence,
+          keyConfidence: analysis.keyConfidence,
+          isVariableTempo: analysis.isVariableTempo,
+          bpmRange: analysis.bpmRange,
+          segmentBpms: analysis.segmentBpms,
+          grooveProfile: analysis.grooveProfile,
+          normGainDb: analysis.normGainDb,
+          frameStepSec: analysis.frameStepSec,
+          energyCurve: analysis.energyCurve,
+          bassCurve: analysis.bassCurve,
+          vocalCurve: analysis.vocalCurve,
+          breaksSec: analysis.breaksSec,
+          dropsSec: analysis.dropsSec,
+        };
+        if (typeof analysis.normGainDb === 'number') {
+          audioEngine.setDeckLoudnessNormDb(deckId, analysis.normGainDb);
+        }
+      }
+    }
+
+    const otherDeckId: DeckId = deckId === 'A' ? 'B' : 'A';
+    const otherDeck = otherDeckId === 'A' ? deckARef.current : deckBRef.current;
+
+    // If Auto DJ is enabled and user sends a new Song B while Song A is playing cleanly, compute transition plan & cue B
+    let startAtCue = 0;
+    let initialRate = 1;
+    let initialSyncedBpm: number | null = null;
+    if (
+      mixerRef.current.autoMixEnabled &&
+      otherDeck.isPlaying &&
+      otherDeck.track &&
+      autoTransitionDeckRef.current === null
+    ) {
+      const plan = planDjTransition({
+        outgoing: otherDeck.track,
+        incoming: readyTrack,
+        currentTimeSec: otherDeck.currentTime,
+        outgoingPlaybackRate: otherDeck.playbackRate ?? 1,
+        mixStyle: autoDjMixStyleRef.current,
+        isManual: false,
+      });
+      standbyPlanRef.current = {
+        pairKey: `${otherDeck.track.id}->${readyTrack.id}:${autoDjMixStyleRef.current}`,
+        plan,
+      };
+      startAtCue = plan.inCueSec;
+      initialRate = plan.beatSyncAllowed ? plan.startRatio : 1;
+      initialSyncedBpm =
+        plan.beatSyncAllowed && plan.sync.mode !== 'fallback' ? plan.sync.targetBpm : null;
+      const rateFrom = Math.max(0.5, otherDeck.playbackRate ?? 1);
+      setAutoDjNextInfo((prev) => ({
+        ...prev,
+        name: readyTrack.name,
+        bpm: readyTrack.bpm ?? null,
+        targetRate: initialRate,
+        syncModeLabel: `${plan.technique.toUpperCase()} · ${plan.sync.label}`,
+        mixInSec: Math.max(0, Math.ceil((plan.outCueSec - otherDeck.currentTime) / rateFrom)),
+        suggestedMixOutSec: plan.outCueSec,
+        suggestedMixInSec: plan.inCueSec,
+      }));
+    }
+
     setDeck(deckId, (prev) => ({
       ...prev,
       source: 'local',
       track: readyTrack,
       isPlaying: false,
-      currentTime: 0,
+      currentTime: startAtCue,
       duration: readyTrack.durationSec,
-      playbackRate: 1,
-      syncedBpm: null,
-      cuePoint: readyTrack.introStartSec ?? 0,
+      playbackRate: initialRate,
+      syncedBpm: initialSyncedBpm,
+      cuePoint: readyTrack.introStartSec ?? startAtCue,
       showLyricsOverlay: aiConfigRef.current.autoSyncLyrics && readyTrack.hasAiLyrics,
     }));
-    if (mixerRef.current.autoMixEnabled) {
+    if (mixerRef.current.autoMixEnabled && !otherDeck.isPlaying) {
       ensureOppositeDeckQueued(deckId, readyTrack, false);
     }
     setMobileActiveDeck(deckId);
@@ -1401,6 +1495,20 @@ export default function App() {
               coroMixOutSec: ready.coroMixOutSec ?? analysis.coroMixOutSec,
               coroDropInSec: ready.coroDropInSec ?? analysis.coroDropInSec,
               mixInCueSec: ready.mixInCueSec ?? analysis.mixInCueSec,
+              bpmConfidence: analysis.bpmConfidence,
+              gridConfidence: analysis.gridConfidence,
+              keyConfidence: analysis.keyConfidence,
+              isVariableTempo: analysis.isVariableTempo,
+              bpmRange: analysis.bpmRange,
+              segmentBpms: analysis.segmentBpms,
+              grooveProfile: analysis.grooveProfile,
+              normGainDb: analysis.normGainDb,
+              frameStepSec: analysis.frameStepSec,
+              energyCurve: analysis.energyCurve,
+              bassCurve: analysis.bassCurve,
+              vocalCurve: analysis.vocalCurve,
+              breaksSec: analysis.breaksSec,
+              dropsSec: analysis.dropsSec,
             };
             setTracks((prev) => prev.map((t) => (t.id === enriched.id ? enriched : t)));
             return enriched;
@@ -1461,6 +1569,20 @@ export default function App() {
           coroMixOutSec: cachedMeta?.coroMixOutSec ?? analysis?.coroMixOutSec,
           coroDropInSec: cachedMeta?.coroDropInSec ?? analysis?.coroDropInSec,
           mixInCueSec: cachedMeta?.mixInCueSec ?? analysis?.mixInCueSec,
+          bpmConfidence: analysis?.bpmConfidence,
+          gridConfidence: analysis?.gridConfidence,
+          keyConfidence: analysis?.keyConfidence,
+          isVariableTempo: analysis?.isVariableTempo,
+          bpmRange: analysis?.bpmRange,
+          segmentBpms: analysis?.segmentBpms,
+          grooveProfile: analysis?.grooveProfile,
+          normGainDb: analysis?.normGainDb,
+          frameStepSec: analysis?.frameStepSec,
+          energyCurve: analysis?.energyCurve,
+          bassCurve: analysis?.bassCurve,
+          vocalCurve: analysis?.vocalCurve,
+          breaksSec: analysis?.breaksSec,
+          dropsSec: analysis?.dropsSec,
         };
       } catch (err: any) {
         if (err instanceof DriveAuthError) {
@@ -1661,59 +1783,69 @@ export default function App() {
             [otherDeckId]: { high: 0, mid: 0, low: 0, filter: 0, volume: 1.0 },
           }));
 
-          let mixCueSec = resolved.mixInCueSec ?? resolved.introStartSec ?? 0;
-          if (
-            autoDjMixStyleRef.current === 'coro' &&
-            typeof resolved.coroDropInSec === 'number' &&
-            resolved.bpm &&
-            resolved.bpm > 40
-          ) {
-            const inBarSec = (60 / Math.max(55, resolved.bpm)) * 4;
-            const inBarOff =
-              resolved.barOffsetSec ?? resolved.beatOffsetSec ?? resolved.introStartSec ?? 0;
-            const outCap = computeTrackMixOutSec(
-              resolved,
-              resolved.durationSec || 180,
-              autoDjMixStyleRef.current
-            );
-            const maxSafeCue = Math.max(mixCueSec, outCap - Math.max(6, inBarSec * 3.5));
-            if (resolved.coroDropInSec > mixCueSec + inBarSec * 2.5) {
-              const rawDropLead = resolved.coroDropInSec - inBarSec * 2;
-              const kLead = Math.round((rawDropLead - inBarOff) / inBarSec);
-              const snappedLead = inBarOff + kLead * inBarSec;
-              if (
-                snappedLead >= mixCueSec &&
-                snappedLead <= Math.min(maxSafeCue, resolved.coroDropInSec - inBarSec * 0.9)
-              ) {
-                mixCueSec = Number(snappedLead.toFixed(3));
-              }
-            }
-          }
+          const outForPlan: TrackItem = activeTrack || {
+            id: `temp-${activeDeckId}`,
+            name: activeDeck.track?.name || 'Track',
+            bpm: activeEffectiveBpm || 100,
+            durationSec: activeDeck.duration || 180,
+            sourceType: 'file',
+            playlistIds: [],
+            hasAiLyrics: false,
+          };
+
+          const standbyPlan = planDjTransition({
+            outgoing: outForPlan,
+            incoming: resolved,
+            currentTimeSec: activeDeck.currentTime,
+            outgoingPlaybackRate: activeDeck.playbackRate ?? 1,
+            mixStyle: autoDjMixStyleRef.current,
+            isManual: false,
+          });
+          standbyPlanRef.current = {
+            pairKey: `${outForPlan.id}->${resolved.id}:${autoDjMixStyleRef.current}`,
+            plan: standbyPlan,
+          };
+
+          const mixCueSec = standbyPlan.inCueSec;
+          const standbyRate = standbyPlan.beatSyncAllowed ? standbyPlan.startRatio : 1;
+          const standbySyncedBpm =
+            standbyPlan.beatSyncAllowed && standbyPlan.sync.mode !== 'fallback'
+              ? standbyPlan.sync.targetBpm
+              : null;
+
           const loaded = await loadPoolTrackToDeck(
             otherDeckId,
             resolved,
             false,
-            refinedSync.ratio,
-            refinedSync.mode === 'fallback' ? null : refinedSync.targetBpm,
+            standbyRate,
+            standbySyncedBpm,
             mixCueSec
           );
+          if (typeof loaded.normGainDb === 'number') {
+            audioEngine.setDeckLoudnessNormDb(otherDeckId, loaded.normGainDb);
+          }
 
           const readyMixCueSec = mixCueSec;
           const mediaSrc = loaded.videoUrl || loaded.audioUrl || null;
           await audioEngine.waitForDeckReadyAndSeek(
             otherDeckId,
             readyMixCueSec,
-            refinedSync.ratio,
+            standbyRate,
             true,
             mediaSrc
           );
 
+          const rateFrom = Math.max(0.5, activeDeck.playbackRate ?? 1);
           setAutoDjNextInfo((prev) => ({
             ...prev,
             name: loaded.name,
             bpm: loaded.bpm ?? refinedSync.incomingBaseBpm ?? null,
-            targetRate: refinedSync.ratio,
-            syncModeLabel: refinedSync.label,
+            targetRate: standbyRate,
+            syncModeLabel: `${standbyPlan.technique.toUpperCase()} · ${standbyPlan.sync.label}`,
+            mixInSec: activeDeck.isPlaying
+              ? Math.max(0, Math.ceil((standbyPlan.outCueSec - activeDeck.currentTime) / rateFrom))
+              : prev.mixInSec,
+            suggestedMixOutSec: standbyPlan.outCueSec,
             suggestedMixInSec: readyMixCueSec,
           }));
           return;
@@ -1750,6 +1882,20 @@ export default function App() {
         coroDropInSec: number;
         mixInCueSec: number;
         detectedKey?: string;
+        bpmConfidence?: number;
+        gridConfidence?: number;
+        keyConfidence?: number;
+        isVariableTempo?: boolean;
+        bpmRange?: [number, number];
+        segmentBpms?: Array<{ timeSec: number; bpm: number; clarity: number }>;
+        grooveProfile?: TrackItem['grooveProfile'];
+        normGainDb?: number;
+        frameStepSec?: number;
+        energyCurve?: number[];
+        bassCurve?: number[];
+        vocalCurve?: number[];
+        breaksSec?: number[];
+        dropsSec?: number[];
       }
     ) => {
       setDeck(deckId, (prev) => {
@@ -1780,6 +1926,20 @@ export default function App() {
             coroMixOutSec: prev.track.coroMixOutSec ?? analysis.coroMixOutSec,
             coroDropInSec: prev.track.coroDropInSec ?? analysis.coroDropInSec,
             mixInCueSec: prev.track.mixInCueSec ?? analysis.mixInCueSec,
+            bpmConfidence: analysis.bpmConfidence ?? prev.track.bpmConfidence,
+            gridConfidence: analysis.gridConfidence ?? prev.track.gridConfidence,
+            keyConfidence: analysis.keyConfidence ?? prev.track.keyConfidence,
+            isVariableTempo: analysis.isVariableTempo ?? prev.track.isVariableTempo,
+            bpmRange: analysis.bpmRange ?? prev.track.bpmRange,
+            segmentBpms: analysis.segmentBpms ?? prev.track.segmentBpms,
+            grooveProfile: analysis.grooveProfile ?? prev.track.grooveProfile,
+            normGainDb: analysis.normGainDb ?? prev.track.normGainDb,
+            frameStepSec: analysis.frameStepSec ?? prev.track.frameStepSec,
+            energyCurve: analysis.energyCurve ?? prev.track.energyCurve,
+            bassCurve: analysis.bassCurve ?? prev.track.bassCurve,
+            vocalCurve: analysis.vocalCurve ?? prev.track.vocalCurve,
+            breaksSec: analysis.breaksSec ?? prev.track.breaksSec,
+            dropsSec: analysis.dropsSec ?? prev.track.dropsSec,
           },
         };
       });
@@ -1805,6 +1965,20 @@ export default function App() {
             coroMixOutSec: t.coroMixOutSec ?? analysis.coroMixOutSec,
             coroDropInSec: t.coroDropInSec ?? analysis.coroDropInSec,
             mixInCueSec: t.mixInCueSec ?? analysis.mixInCueSec,
+            bpmConfidence: analysis.bpmConfidence ?? t.bpmConfidence,
+            gridConfidence: analysis.gridConfidence ?? t.gridConfidence,
+            keyConfidence: analysis.keyConfidence ?? t.keyConfidence,
+            isVariableTempo: analysis.isVariableTempo ?? t.isVariableTempo,
+            bpmRange: analysis.bpmRange ?? t.bpmRange,
+            segmentBpms: analysis.segmentBpms ?? t.segmentBpms,
+            grooveProfile: analysis.grooveProfile ?? t.grooveProfile,
+            normGainDb: analysis.normGainDb ?? t.normGainDb,
+            frameStepSec: analysis.frameStepSec ?? t.frameStepSec,
+            energyCurve: analysis.energyCurve ?? t.energyCurve,
+            bassCurve: analysis.bassCurve ?? t.bassCurve,
+            vocalCurve: analysis.vocalCurve ?? t.vocalCurve,
+            breaksSec: analysis.breaksSec ?? t.breaksSec,
+            dropsSec: analysis.dropsSec ?? t.dropsSec,
           };
         })
       );
@@ -1908,6 +2082,10 @@ export default function App() {
   const clearAutoDjTimers = useCallback(() => {
     audioEngine.setDeckAutoControlled('A', false);
     audioEngine.setDeckAutoControlled('B', false);
+    audioEngine.setDeckEchoOut('A', { active: false });
+    audioEngine.setDeckEchoOut('B', { active: false });
+    audioEngine.setDeckHeadroomTrim('A', 1.0);
+    audioEngine.setDeckHeadroomTrim('B', 1.0);
     autoDjForceBlendNowRef.current = null;
     autoDjAccelerateBlendRef.current = false;
     if (autoDjWaitRafRef.current !== null) {
@@ -2082,7 +2260,38 @@ export default function App() {
         return; // Nothing to transition to
       }
 
-      // Ensure incoming track has analyzed 4-beat compás grid, groove cue & BPM before beatmatching
+      // Ensure both outgoing and incoming tracks carry complete DSP structural, vocal, & groove analysis
+      let outgoingTrack = fromDeck.track;
+      if (
+        outgoingTrack &&
+        outgoingTrack.sourceType === 'file' &&
+        (outgoingTrack.vocalCurve === undefined || outgoingTrack.grooveProfile === undefined)
+      ) {
+        const outUrl = outgoingTrack.videoUrl || outgoingTrack.audioUrl || '';
+        const outAnalysis = outUrl
+          ? audioEngine.getCachedUrlAnalysis(outUrl) || (await audioEngine.analyzeAudioUrl(outUrl))
+          : null;
+        if (outAnalysis) {
+          outgoingTrack = {
+            ...outgoingTrack,
+            bpmConfidence: outAnalysis.bpmConfidence,
+            gridConfidence: outAnalysis.gridConfidence,
+            keyConfidence: outAnalysis.keyConfidence,
+            isVariableTempo: outAnalysis.isVariableTempo,
+            bpmRange: outAnalysis.bpmRange,
+            segmentBpms: outAnalysis.segmentBpms,
+            grooveProfile: outAnalysis.grooveProfile,
+            normGainDb: outAnalysis.normGainDb,
+            frameStepSec: outAnalysis.frameStepSec,
+            energyCurve: outAnalysis.energyCurve,
+            bassCurve: outAnalysis.bassCurve,
+            vocalCurve: outAnalysis.vocalCurve,
+            breaksSec: outAnalysis.breaksSec,
+            dropsSec: outAnalysis.dropsSec,
+          };
+        }
+      }
+
       if (incomingTrack && incomingTrack.sourceType === 'file') {
         const inUrl = incomingTrack.videoUrl || incomingTrack.audioUrl || '';
         if (
@@ -2091,9 +2300,12 @@ export default function App() {
             incomingTrack.barOffsetSec === undefined ||
             incomingTrack.beatOffsetSec === undefined ||
             incomingTrack.introStartSec === undefined ||
-            incomingTrack.mixInCueSec === undefined)
+            incomingTrack.mixInCueSec === undefined ||
+            incomingTrack.vocalCurve === undefined ||
+            incomingTrack.grooveProfile === undefined)
         ) {
-          const analysis = await audioEngine.analyzeAudioUrl(inUrl);
+          const analysis =
+            audioEngine.getCachedUrlAnalysis(inUrl) || (await audioEngine.analyzeAudioUrl(inUrl));
           if (analysis) {
             const explicitInBpm = hasExplicitBpmTag(incomingTrack.name)
               ? extractBpmFromTrackName(incomingTrack.name)
@@ -2110,6 +2322,20 @@ export default function App() {
               coroMixOutSec: incomingTrack.coroMixOutSec ?? analysis.coroMixOutSec,
               coroDropInSec: incomingTrack.coroDropInSec ?? analysis.coroDropInSec,
               mixInCueSec: incomingTrack.mixInCueSec ?? analysis.mixInCueSec,
+              bpmConfidence: analysis.bpmConfidence,
+              gridConfidence: analysis.gridConfidence,
+              keyConfidence: analysis.keyConfidence,
+              isVariableTempo: analysis.isVariableTempo,
+              bpmRange: analysis.bpmRange,
+              segmentBpms: analysis.segmentBpms,
+              grooveProfile: analysis.grooveProfile,
+              normGainDb: analysis.normGainDb,
+              frameStepSec: analysis.frameStepSec,
+              energyCurve: analysis.energyCurve,
+              bassCurve: analysis.bassCurve,
+              vocalCurve: analysis.vocalCurve,
+              breaksSec: analysis.breaksSec,
+              dropsSec: analysis.dropsSec,
             };
           }
         }
@@ -2118,60 +2344,56 @@ export default function App() {
       autoTransitionDeckRef.current = fromDeckId;
       deckConsumedRef.current[fromDeckId] = true;
       deckConsumedRef.current[toDeckId] = false;
-      markAutoDjPlayed(fromDeck.track);
+      markAutoDjPlayed(outgoingTrack);
       markAutoDjPlayed(incomingTrack);
       audioEngine.resume();
       clearAutoDjTimers();
 
+      const fromElPre = audioEngine.getDeckMediaElement(fromDeckId);
+      const liveFromPos = fromElPre ? fromElPre.currentTime : fromDeck.currentTime;
       const fromBaseBpm =
-        fromDeck.track?.bpm ||
-        (fromDeck.track?.name ? extractBpmFromTrackName(fromDeck.track.name) : null) ||
-        100;
+        getInterpolatedBpmAt(
+          outgoingTrack,
+          liveFromPos,
+          outgoingTrack?.bpm ||
+            (outgoingTrack?.name ? extractBpmFromTrackName(outgoingTrack.name) : null) ||
+            100
+        );
       const fromStartRate = fromDeck.playbackRate ?? 1;
       const effFromBpm = fromBaseBpm * fromStartRate;
 
-      // Calculate exact BPM beatmatching ratio (key-locked via preservesPitch=true)
       const inBpm =
         incomingTrack?.bpm ??
         (incomingTrack?.name ? extractBpmFromTrackName(incomingTrack.name) : null);
-      const sync = computeTempoSync(effFromBpm, inBpm);
 
-      // Start incoming deck on a Beat-1 phrase cue:
-      // In 'coro' mode, if a clear Drop/Explosion exists after the intro, cue 2 bars ahead so Bar 3 Beat-1 Bass Swap lands right on the Drop!
-      const inIntroCue = incomingTrack?.mixInCueSec ?? incomingTrack?.introStartSec ?? 0;
-      let phraseCueSec = inIntroCue;
-      if (
-        autoDjMixStyleRef.current === 'coro' &&
-        incomingTrack &&
-        typeof incomingTrack.coroDropInSec === 'number' &&
-        inBpm &&
-        inBpm > 40
-      ) {
-        const inBarSec = (60 / Math.max(55, inBpm)) * 4;
-        const inBarOff =
-          incomingTrack.barOffsetSec ??
-          incomingTrack.beatOffsetSec ??
-          incomingTrack.introStartSec ??
-          0;
-        const outCap = computeTrackMixOutSec(
-          incomingTrack,
-          incomingTrack.durationSec || 180,
-          autoDjMixStyleRef.current
-        );
-        const maxSafeCue = Math.max(inIntroCue, outCap - Math.max(6, inBarSec * 3.5));
-        const leadBars = isManual ? 1 : 2;
-        if (incomingTrack.coroDropInSec > inIntroCue + inBarSec * (leadBars + 0.5)) {
-          const rawLead = incomingTrack.coroDropInSec - inBarSec * leadBars;
-          const kLead = Math.round((rawLead - inBarOff) / inBarSec);
-          const snappedLead = inBarOff + kLead * inBarSec;
-          if (
-            snappedLead >= inIntroCue &&
-            snappedLead <= Math.min(maxSafeCue, incomingTrack.coroDropInSec - inBarSec * 0.8)
-          ) {
-            phraseCueSec = Number(snappedLead.toFixed(3));
-          }
-        }
+      const plan = planDjTransition({
+        outgoing: outgoingTrack || {
+          id: `temp-${fromDeckId}`,
+          bpm: fromBaseBpm,
+          durationSec: fromDeck.duration || 180,
+        },
+        incoming: incomingTrack || {
+          id: `temp-${toDeckId}`,
+          bpm: inBpm || fromBaseBpm,
+          durationSec: toDeck.duration || 180,
+        },
+        currentTimeSec: liveFromPos,
+        outgoingPlaybackRate: fromStartRate,
+        mixStyle: autoDjMixStyleRef.current,
+        isManual,
+      });
+
+      const sync = plan.sync;
+      const initialRatio = plan.beatSyncAllowed ? plan.startRatio : 1;
+
+      if (typeof outgoingTrack?.normGainDb === 'number') {
+        audioEngine.setDeckLoudnessNormDb(fromDeckId, outgoingTrack.normGainDb);
       }
+      if (typeof incomingTrack?.normGainDb === 'number') {
+        audioEngine.setDeckLoudnessNormDb(toDeckId, incomingTrack.normGainDb);
+      }
+
+      const phraseCueSec = plan.inCueSec;
       const startInAtSec =
         toDeck.currentTime > phraseCueSec + 2 && !nextTrackToLoad
           ? toDeck.currentTime
@@ -2182,9 +2404,10 @@ export default function App() {
         ...prev,
         name: incomingTrack?.name || toDeck.youtubeTitle || null,
         bpm: inBpm || null,
-        targetRate: sync.ratio,
-        syncModeLabel: sync.label,
+        targetRate: initialRatio,
+        syncModeLabel: `${plan.technique.toUpperCase()} · ${sync.label}`,
         mixInSec: 0,
+        suggestedMixOutSec: plan.outCueSec,
         suggestedMixInSec: startInAtSec,
       }));
 
@@ -2201,7 +2424,7 @@ export default function App() {
           high: -3.0,
           mid: -4.5,
           low: -24,
-          filter: 0.22,
+          filter: 0.2,
           volume: 0.0,
         },
       }));
@@ -2209,11 +2432,11 @@ export default function App() {
         high: -3.0,
         mid: -4.5,
         low: -24,
-        filter: 0.22,
+        filter: 0.2,
         volume: 0.0,
       });
 
-      // Load/park incoming deck PAUSED at exact Beat-1 cue and await media decode readiness BEFORE crossfading!
+      // Load/park incoming deck PAUSED at exact planned cue and await media decode readiness BEFORE crossfading!
       if (incomingTrack && toDeck.source === 'local') {
         let readyTrack = incomingTrack;
         if (nextTrackToLoad) {
@@ -2221,8 +2444,8 @@ export default function App() {
             toDeckId,
             incomingTrack,
             false,
-            sync.ratio,
-            sync.mode === 'fallback' ? null : sync.targetBpm,
+            initialRatio,
+            plan.beatSyncAllowed && sync.mode !== 'fallback' ? sync.targetBpm : null,
             startInAtSec
           );
         } else {
@@ -2231,8 +2454,8 @@ export default function App() {
             track: readyTrack,
             isPlaying: false,
             currentTime: startInAtSec,
-            playbackRate: sync.ratio,
-            syncedBpm: sync.mode === 'fallback' ? null : sync.targetBpm,
+            playbackRate: initialRatio,
+            syncedBpm: plan.beatSyncAllowed && sync.mode !== 'fallback' ? sync.targetBpm : null,
           }));
         }
 
@@ -2244,7 +2467,7 @@ export default function App() {
         await audioEngine.waitForDeckReadyAndSeek(
           toDeckId,
           startInAtSec,
-          sync.ratio,
+          initialRatio,
           true,
           expectedSrc
         );
@@ -2255,32 +2478,30 @@ export default function App() {
       // Exact unit-safe Compás (4-beat bar) alignment in SOURCE media seconds
       const fromEl = audioEngine.getDeckMediaElement(fromDeckId);
       const liveFromTime = fromEl ? fromEl.currentTime : fromDeck.currentTime;
-      const fromDur = fromDeck.duration || fromDeck.track?.durationSec || 180;
-      const fromSrcBeat = 60 / Math.max(55, fromBaseBpm);
+      const fromDur = fromDeck.duration || outgoingTrack?.durationSec || 180;
+      const liveOutBpm = getInterpolatedBpmAt(outgoingTrack, liveFromTime, fromBaseBpm);
+      const fromSrcBeat = 60 / Math.max(55, liveOutBpm);
       const fromSrcBar = fromSrcBeat * 4;
       const fromBarOff =
-        fromDeck.track?.barOffsetSec ??
-        fromDeck.track?.beatOffsetSec ??
-        fromDeck.track?.introStartSec ??
+        outgoingTrack?.barOffsetSec ??
+        outgoingTrack?.beatOffsetSec ??
+        outgoingTrack?.introStartSec ??
         0;
 
       let waitSrcSec = 0;
-      if (fromDeck.isPlaying && fromBaseBpm > 40) {
+      if (fromDeck.isPlaying && liveOutBpm > 40) {
         const remainingSrc = Math.max(0.5, fromDur - liveFromTime);
         if (isManual) {
-          // Manual "Mezclar Ya": snap cleanly to the next exact Beat
           const beatPhaseSrc =
             (((liveFromTime - fromBarOff) % fromSrcBeat) + fromSrcBeat) % fromSrcBeat;
           const rawBeatWaitSrc = (fromSrcBeat - beatPhaseSrc) % fromSrcBeat;
           waitSrcSec = rawBeatWaitSrc < 0.03 ? 0 : rawBeatWaitSrc;
         } else {
-          // Automatic DJ transition: wait specifically for Beat 1 of the 4-beat compás
           const barPhaseSrc =
             (((liveFromTime - fromBarOff) % fromSrcBar) + fromSrcBar) % fromSrcBar;
           const rawBarWaitSrc = (fromSrcBar - barPhaseSrc) % fromSrcBar;
           waitSrcSec = rawBarWaitSrc < 0.035 ? 0 : rawBarWaitSrc;
           if (waitSrcSec > remainingSrc * 0.42) {
-            // If near song end, align to half-bar (Beat 1 or 3) or next single beat so mix never runs out of audio
             const halfBarSrc = fromSrcBeat * 2;
             const halfPhase =
               (((liveFromTime - fromBarOff) % halfBarSrc) + halfBarSrc) % halfBarSrc;
@@ -2320,23 +2541,25 @@ export default function App() {
         audioEngine.setDeckAutoControlled(fromDeckId, true);
         audioEngine.setDeckAutoControlled(toDeckId, true);
 
-        // Start incoming deck playback immediately synced with Beat-1 playbackRate
         setDeck(toDeckId, (prev) => ({
           ...prev,
           isPlaying: true,
           currentTime: startInAtSec,
-          playbackRate: sync.ratio,
-          syncedBpm: sync.mode === 'fallback' ? null : sync.targetBpm,
+          playbackRate: initialRatio,
+          syncedBpm: plan.beatSyncAllowed && sync.mode !== 'fallback' ? sync.targetBpm : null,
         }));
 
-        await audioEngine.playDeckMediaSynced(toDeckId, sync.ratio, true);
+        await audioEngine.playDeckMediaSynced(toDeckId, initialRatio, true);
         if (autoTransitionDeckRef.current !== fromDeckId) return;
 
         const activeFromEl = audioEngine.getDeckMediaElement(fromDeckId);
         const activeToEl = audioEngine.getDeckMediaElement(toDeckId);
-        const toBaseBpm = inBpm && inBpm > 40 ? inBpm : fromBaseBpm;
+        const toBaseBpm = getInterpolatedBpmAt(
+          incomingTrack,
+          startInAtSec,
+          inBpm && inBpm > 40 ? inBpm : fromBaseBpm
+        );
         const toSrcBeat = 60 / Math.max(55, toBaseBpm);
-        // Scale half/double-time beat grid so PLL phase error never jumps by half-beat
         const toGridMult = sync.mode === 'double' ? 0.5 : sync.mode === 'half' ? 2 : 1;
         const toAlignedBeat = toSrcBeat * toGridMult;
         const toBarOff =
@@ -2345,43 +2568,79 @@ export default function App() {
           incomingTrack?.introStartSec ??
           startInAtSec;
 
-        // Coupled Master-Tempo Bridge: ride both decks TOGETHER from outgoing BPM -> incoming track's natural BPM (1.0x)
         const startEffBpm = effFromBpm;
         const endEffBpm =
           sync.effectiveIncomingBpm > 40 ? sync.effectiveIncomingBpm : effFromBpm;
-        const avgMixBpm = 0.5 * (startEffBpm + endEffBpm);
+        const avgMixBpm = plan.beatSyncAllowed ? 0.5 * (startEffBpm + endEffBpm) : effFromBpm;
         const meanBarMs = (240 / Math.max(55, avgMixBpm)) * 1000;
         const meanBeatMs = meanBarMs / 4;
 
-        // STAGE 1 — OFF-AIR PRE-SYNC LOCK:
-        // Incoming channel stays completely silent on Master (volume = 0.0, audible only on PFL Cue 🎧 if toggled)
-        // while the PI PLL locks incoming BPM + Beat-1 phase strictly to outgoing Beat before going on-air!
-        const isDropCutMode = !sync.compatible;
+        let activeTechnique = plan.technique;
+        const useSyncedPll = plan.beatSyncAllowed || activeTechnique === 'tempo-transition';
+        const isHighImpactMode =
+          activeTechnique === 'echo-out' ||
+          activeTechnique === 'drop-mix' ||
+          activeTechnique === 'cut-mix' ||
+          activeTechnique === 'filter-mix';
+
+        // If Loop Mix was selected and outgoing track has decoded buffer, engage audio-clock 4-beat loop cleanly
+        let outLoopEngaged = false;
+        if (plan.useOutLoop && outgoingTrack && fromDeck.source === 'local') {
+          const outSrcUrl =
+            outgoingTrack.sourceType === 'demo'
+              ? getOrCreateDemoTrackUrl(outgoingTrack)
+              : outgoingTrack.videoUrl || outgoingTrack.audioUrl || null;
+          if (outSrcUrl && activeFromEl) {
+            const loopRes = await audioEngine.startDeckIntroLoop(
+              fromDeckId,
+              outSrcUrl,
+              liveOutBpm,
+              plan.outLoopBeats,
+              Math.max(0, activeFromEl.currentTime - 0.04)
+            );
+            if (loopRes) {
+              outLoopEngaged = true;
+              try {
+                activeFromEl.muted = true;
+              } catch {
+                // Ignore
+              }
+            }
+          }
+        }
+
+        // Pre-apply Stem vocal separation on incoming track BEFORE opening fader if incoming vocals clash!
+        if (plan.stemDuckTarget === 'incoming') {
+          audioEngine.setDeckStemMix(
+            toDeckId,
+            { dry: 0.16, instrumental: 0.96, vocals: 0, drumsBass: 0 },
+            0.03
+          );
+        }
+
         showToast(
-          isDropCutMode
-            ? `Pre-Sync Drop Cut: ${sync.label} · Filtro de salida limpio → Deck ${toDeckId}`
-            : isManual
-            ? `Pre-Sync: cuadrando BPM y golpe → Deck ${toDeckId}`
-            : `Pre-Sync: ajustando BPM (${sync.label}) y golpe antes de soltar al aire → Deck ${toDeckId}`
+          `${activeTechnique.toUpperCase()} (${sync.label}) · Deck ${fromDeckId} → Deck ${toDeckId}`
         );
 
-        const preSyncStartMs = performance.now();
-        const preSyncMinMs = isDropCutMode ? 120 : isManual ? 140 : 280;
-        const preSyncMaxMs = isDropCutMode
-          ? Math.min(340, Math.max(160, meanBeatMs * 0.65))
+        // STAGE 1 — OFF-AIR PRE-SYNC LOCK (using Web Audio hardware clock)
+        const preSyncStartAudioSec = audioEngine.getAudioContextTime();
+        const preSyncStartWallMs = performance.now();
+        const preSyncMinMs = !useSyncedPll ? 90 : isManual ? 130 : 260;
+        const preSyncMaxMs = !useSyncedPll
+          ? 180
           : isManual
-          ? Math.min(480, Math.max(240, meanBeatMs * 1.1))
-          : Math.min(1650, Math.max(620, meanBeatMs * 2.2));
+          ? Math.min(440, Math.max(220, meanBeatMs * 1.05))
+          : Math.min(1550, Math.max(580, meanBeatMs * 2.1));
         let preSyncTrim = 1;
         let preSyncIntegral = 0;
-        let preSyncLastMs = preSyncStartMs;
+        let preSyncLastMs = preSyncStartWallMs;
 
         if (
-          !isDropCutMode &&
+          useSyncedPll &&
           activeFromEl &&
           activeToEl &&
           !activeFromEl.paused &&
-          fromBaseBpm > 40 &&
+          liveOutBpm > 40 &&
           toBaseBpm > 40
         ) {
           await new Promise<void>((resolvePreSync) => {
@@ -2391,19 +2650,36 @@ export default function App() {
                 return;
               }
               const now = performance.now();
-              const elapsed = now - preSyncStartMs;
+              const audioElapsedMs = Math.max(
+                0,
+                (audioEngine.getAudioContextTime() - preSyncStartAudioSec) * 1000
+              );
+              const elapsed = audioElapsedMs > 10 ? audioElapsedMs : now - preSyncStartWallMs;
               const dt = Math.min(0.08, Math.max(0.004, (now - preSyncLastMs) / 1000));
               preSyncLastMs = now;
 
-              if (autoDjAccelerateBlendRef.current && elapsed >= 120) {
+              if (autoDjAccelerateBlendRef.current && elapsed >= 100) {
                 resolvePreSync();
                 return;
               }
 
+              const liveBpmA = getInterpolatedBpmAt(
+                outgoingTrack,
+                activeFromEl.currentTime,
+                liveOutBpm
+              );
+              const liveBeatA = 60 / Math.max(55, liveBpmA);
+              const liveBpmB = getInterpolatedBpmAt(
+                incomingTrack,
+                activeToEl.currentTime,
+                toBaseBpm
+              );
+              const liveBeatB = (60 / Math.max(55, liveBpmB)) * toGridMult;
+
               const activeToGrid =
-                sync.mode === 'double' && elapsed < 240 ? toSrcBeat : toAlignedBeat;
+                sync.mode === 'double' && elapsed < 240 ? 60 / Math.max(55, liveBpmB) : liveBeatB;
               const pFrom =
-                ((((activeFromEl.currentTime - fromBarOff) / fromSrcBeat) % 1) + 1) % 1;
+                ((((activeFromEl.currentTime - fromBarOff) / liveBeatA) % 1) + 1) % 1;
               const pTo =
                 ((((activeToEl.currentTime - toBarOff) / activeToGrid) % 1) + 1) % 1;
               let errBeats = pFrom - pTo;
@@ -2411,7 +2687,7 @@ export default function App() {
               if (errBeats < -0.5) errBeats += 1;
 
               if (elapsed < 180) {
-                preSyncTrim = Math.max(0.86, Math.min(1.14, 1 + errBeats * 0.78));
+                preSyncTrim = Math.max(0.88, Math.min(1.12, 1 + errBeats * 0.74));
               } else {
                 preSyncIntegral = Math.max(-0.25, Math.min(0.25, preSyncIntegral + errBeats * dt));
                 const desired = Math.max(
@@ -2422,9 +2698,8 @@ export default function App() {
               }
 
               audioEngine.setDeckPlaybackRate(fromDeckId, fromStartRate, true);
-              audioEngine.setDeckPlaybackRate(toDeckId, sync.ratio * preSyncTrim, true);
+              audioEngine.setDeckPlaybackRate(toDeckId, initialRatio * preSyncTrim, true);
 
-              // Keep incoming channel muted on Master during Pre-Sync (PFL cue remains audible if enabled)
               audioEngine.updateChannelEq(toDeckId, {
                 high: -3.0,
                 mid: -4.5,
@@ -2438,7 +2713,7 @@ export default function App() {
                 Math.abs(errBeats) <= 0.042 &&
                 Math.abs(preSyncTrim - 1) <= 0.018;
               const onBeatRelease =
-                lockedEnough && (pFrom <= 0.14 || pFrom >= 0.86 || elapsed >= preSyncMinMs + 220);
+                lockedEnough && (pFrom <= 0.14 || pFrom >= 0.86 || elapsed >= preSyncMinMs + 200);
 
               if (onBeatRelease || elapsed >= preSyncMaxMs) {
                 resolvePreSync();
@@ -2446,7 +2721,7 @@ export default function App() {
               }
 
               if (typeof document !== 'undefined' && document.hidden) {
-                autoMixTimerRef.current = window.setTimeout(stepPreSync, 28);
+                autoMixTimerRef.current = window.setTimeout(stepPreSync, 26);
               } else {
                 autoDjWaitRafRef.current = window.requestAnimationFrame(stepPreSync);
               }
@@ -2458,48 +2733,32 @@ export default function App() {
 
         if (autoTransitionDeckRef.current !== fromDeckId) return;
 
-        showToast(
-          isDropCutMode
-            ? `Cambio de Género: ${sync.label} · Drop limpio en Beat 1 → Deck ${toDeckId}`
-            : isManual
-            ? `Mezclar Ahora: ${sync.label} · Golpe cuadrado → Deck ${toDeckId}`
-            : `Auto DJ: ${sync.label} · BPM y compás cuadrados → Deck ${toDeckId}`
-        );
-
         const targetSide = toDeckId === 'B' ? 1 : -1;
         const startXf = mixerRef.current.crossfader;
         const latestFromTime = activeFromEl ? activeFromEl.currentTime : fromDeck.currentTime;
-        const remainingFromSrc = Math.max(2.5, fromDur - latestFromTime);
+        const remainingFromSrc = outLoopEngaged
+          ? plan.durationSec + 4
+          : Math.max(2.2, fromDur - latestFromTime);
         const remainingWallMs = (remainingFromSrc / Math.max(0.5, fromStartRate)) * 1000;
 
-        // Quantize transition duration strictly to integer 4-beat compases:
-        // Fast tempos (>=145 BPM like Merengue/Salsa/D&B) double bar count so the blend stays musical (~10-13s).
-        // Cross-genre Drop Cut uses a brisk 2-bar high-pass sweep & Beat-1 drop so kicks never clash.
-        const maxBudgetMs = remainingWallMs * 0.88;
-        const fastTempoMult = avgMixBpm >= 145 ? 2 : 1;
-        const desiredBars = isDropCutMode
-          ? 2 * fastTempoMult
-          : isManual
-          ? 2 * fastTempoMult
-          : fromDur < 45
-          ? 2 * fastTempoMult
-          : 4 * fastTempoMult;
-        const targetBars =
-          maxBudgetMs >= desiredBars * meanBarMs
-            ? desiredBars
-            : maxBudgetMs >= 2 * meanBarMs
-            ? 2
-            : 1;
-        const targetMixMs = Math.max(2000, Math.round(targetBars * meanBarMs));
+        const maxBudgetMs = remainingWallMs * 0.9;
+        const targetMixMs = Math.max(
+          1800,
+          Math.min(Math.round(plan.durationBars * meanBarMs), Math.round(maxBudgetMs))
+        );
 
+        const mixStartAudioSec = audioEngine.getAudioContextTime();
         const mixStartWallMs = performance.now();
         let lastLoopWallMs = mixStartWallMs;
         let lastUiSyncMs = -100;
-        let pllTrim = isDropCutMode ? 1 : preSyncTrim;
-        let pllIntegral = isDropCutMode ? 0 : preSyncIntegral * 0.5;
+        let pllTrim = useSyncedPll ? preSyncTrim : 1;
+        let pllIntegral = useSyncedPll ? preSyncIntegral * 0.5 : 0;
         let beatPhaseLocked = true;
         let accelAnchor: { wallMs: number; tStart: number } | null = null;
         let lastPhaseState: AutoDjPhase = 'blending';
+        let sustainedDriftMs = 0;
+        let autoCorrectedToFallback = false;
+        let headroomTrim = 1.0;
 
         setAutoDjPhase('blending');
 
@@ -2507,7 +2766,11 @@ export default function App() {
           if (autoTransitionDeckRef.current !== fromDeckId) return;
 
           const now = performance.now();
-          const elapsedMs = now - mixStartWallMs;
+          const audioElapsedMs = Math.max(
+            0,
+            (audioEngine.getAudioContextTime() - mixStartAudioSec) * 1000
+          );
+          const elapsedMs = audioElapsedMs > 12 ? audioElapsedMs : now - mixStartWallMs;
           const dtSec = Math.min(0.1, Math.max(0.004, (now - lastLoopWallMs) / 1000));
           lastLoopWallMs = now;
 
@@ -2519,7 +2782,7 @@ export default function App() {
                 tStart: Math.min(0.9, Math.max(0.2, elapsedMs / targetMixMs)),
               };
             }
-            const ap = Math.min(1, (now - accelAnchor.wallMs) / 1650);
+            const ap = Math.min(1, (now - accelAnchor.wallMs) / 1600);
             t = accelAnchor.tStart + (1 - accelAnchor.tStart) * ap;
           } else {
             t = Math.min(1, elapsedMs / targetMixMs);
@@ -2527,42 +2790,63 @@ export default function App() {
 
           let baseFromRate = fromStartRate;
           let baseToRate = 1;
-          let masterBpm = endEffBpm;
           let latestPhaseErrBeats = 0;
 
-          if (isDropCutMode) {
-            // Cross-Genre Drop Cut: keep both tracks cleanly at their natural grooves (zero distortion/trainwreck)
+          if (autoCorrectedToFallback || (!plan.beatSyncAllowed && activeTechnique !== 'tempo-transition')) {
             baseFromRate = fromStartRate;
             baseToRate = 1;
-            masterBpm = endEffBpm;
             pllTrim = 1;
             pllIntegral = 0;
           } else {
-            // Coupled Master-Tempo Bridge (t = 0.28..0.84):
-            // Bar 1 stays strictly locked to outgoing BPM until golpe aligns; middle bars glide BOTH decks together to incoming 1.0000x
+            // Coupled Master-Tempo Bridge (or gradual Tempo Transition across t = 0.16..0.84)
+            const rampStart = activeTechnique === 'tempo-transition' ? 0.16 : 0.28;
+            const rampSpan = activeTechnique === 'tempo-transition' ? 0.68 : 0.56;
             let tempoRamp = 0;
-            if (t >= 0.84) {
+            if (t >= rampStart + rampSpan) {
               tempoRamp = 1;
-            } else if (t > 0.28) {
-              const tr = (t - 0.28) / 0.56;
+            } else if (t > rampStart) {
+              const tr = (t - rampStart) / rampSpan;
               tempoRamp = tr * tr * (3 - 2 * tr);
             }
-            masterBpm = startEffBpm + (endEffBpm - startEffBpm) * tempoRamp;
+            const targetEndEff =
+              activeTechnique === 'tempo-transition'
+                ? inBpm && inBpm > 40
+                  ? sync.mode === 'double'
+                    ? inBpm * 2
+                    : sync.mode === 'half'
+                    ? inBpm * 0.5
+                    : inBpm
+                  : endEffBpm
+                : endEffBpm;
+            const masterBpm = startEffBpm + (targetEndEff - startEffBpm) * tempoRamp;
             baseFromRate = (masterBpm / Math.max(40, startEffBpm)) * fromStartRate;
-            baseToRate = masterBpm / Math.max(40, endEffBpm);
+            baseToRate = masterBpm / Math.max(40, targetEndEff);
 
-            // Two-Stage PI-Controlled Continuous PLL Phase Tracker across any genre (Salsa/Reggaeton/Cumbia)
+            // Live Variable-Tempo PI PLL Phase Tracker
             if (
               activeFromEl &&
               activeToEl &&
               !activeFromEl.paused &&
               !activeToEl.paused &&
-              fromBaseBpm > 40 &&
+              liveOutBpm > 40 &&
               toBaseBpm > 40
             ) {
+              const liveBpmA = getInterpolatedBpmAt(
+                outgoingTrack,
+                activeFromEl.currentTime,
+                liveOutBpm
+              );
+              const liveBeatA = 60 / Math.max(55, liveBpmA);
+              const liveBpmB = getInterpolatedBpmAt(
+                incomingTrack,
+                activeToEl.currentTime,
+                toBaseBpm
+              );
+              const liveBeatB = (60 / Math.max(55, liveBpmB)) * toGridMult;
+
               const pFrom =
-                ((((activeFromEl.currentTime - fromBarOff) / fromSrcBeat) % 1) + 1) % 1;
-              const pTo = ((((activeToEl.currentTime - toBarOff) / toAlignedBeat) % 1) + 1) % 1;
+                ((((activeFromEl.currentTime - fromBarOff) / liveBeatA) % 1) + 1) % 1;
+              const pTo = ((((activeToEl.currentTime - toBarOff) / liveBeatB) % 1) + 1) % 1;
               let errBeats = pFrom - pTo;
               if (errBeats > 0.5) errBeats -= 1;
               if (errBeats < -0.5) errBeats += 1;
@@ -2571,8 +2855,8 @@ export default function App() {
               if (t < 0.78) {
                 pllIntegral = Math.max(-0.26, Math.min(0.26, pllIntegral + errBeats * dtSec));
                 const desiredTrim = Math.max(
-                  0.965,
-                  Math.min(1.035, 1 + errBeats * 0.48 + pllIntegral * 0.22)
+                  0.962,
+                  Math.min(1.038, 1 + errBeats * 0.48 + pllIntegral * 0.22)
                 );
                 pllTrim = pllTrim * 0.72 + desiredTrim * 0.28;
               } else if (t < 0.88) {
@@ -2581,6 +2865,19 @@ export default function App() {
               } else {
                 pllIntegral = 0;
                 pllTrim = 1;
+              }
+
+              // Self-Correction Guardrail: if sustained beat drift cannot stabilize, auto-switch to clean Echo Out fallback!
+              if (!outLoopEngaged && t > 0.2 && t < 0.74 && latestPhaseErrBeats > 0.165) {
+                sustainedDriftMs += dtSec * 1000;
+                if (sustainedDriftMs >= 650) {
+                  autoCorrectedToFallback = true;
+                  activeTechnique = 'echo-out';
+                  pllTrim = 1;
+                  pllIntegral = 0;
+                }
+              } else {
+                sustainedDriftMs = Math.max(0, sustainedDriftMs - dtSec * 500);
               }
             } else if (t >= 0.88) {
               pllIntegral = 0;
@@ -2597,22 +2894,82 @@ export default function App() {
           audioEngine.setDeckPlaybackRate(fromDeckId, baseFromRate, true);
           audioEngine.setDeckPlaybackRate(toDeckId, baseToRate * pllTrim, true);
 
-          // Hold crossfader & outgoing volume steady until Beat-1 golpe & BPM lock cleanly, then lower volume gradually
-          const fadeStartT = isDropCutMode ? 0.14 : beatPhaseLocked ? 0.22 : 0.26;
-          const xfStartT = isDropCutMode ? 0.18 : 0.14;
-          const xfSpan = isDropCutMode ? 0.52 : 0.74;
+          // Real-Time Limiter / Peak Headroom Autocorrection
+          const limiterRed = audioEngine.getMasterLimiterReduction();
+          if (limiterRed < -3.5) {
+            headroomTrim = Math.max(0.76, headroomTrim - 0.025);
+          } else if (limiterRed > -1.0 && headroomTrim < 1.0) {
+            headroomTrim = Math.min(1.0, headroomTrim + 0.015);
+          }
+          audioEngine.setDeckHeadroomTrim(fromDeckId, headroomTrim);
+          audioEngine.setDeckHeadroomTrim(toDeckId, headroomTrim);
+
+          // Real Beat-Synced Echo Out FX Automation
+          const echoActiveNow = plan.useEchoOut || activeTechnique === 'echo-out';
+          if (echoActiveNow && t >= 0.06 && t < 0.98) {
+            const echoFade = t < 0.44 ? 1 : Math.max(0, 1 - (t - 0.44) / 0.54);
+            audioEngine.setDeckEchoOut(fromDeckId, {
+              active: true,
+              bpm: liveOutBpm,
+              echoBeats: plan.echoBeats,
+              sendLevel: t < 0.42 ? 0.9 : 0.0,
+              wetLevel: Number((0.78 * echoFade).toFixed(3)),
+              feedback: t < 0.65 ? 0.46 : 0.34,
+            });
+          } else {
+            audioEngine.setDeckEchoOut(fromDeckId, { active: false });
+          }
+
+          // Live Intelligent Stem Vocal Attenuation (prevents two lead singers colliding!)
+          if (plan.stemDuckTarget === 'outgoing') {
+            const duckCurve =
+              t < 0.12 ? t / 0.12 : t < 0.82 ? 1 : Math.max(0, 1 - (t - 0.82) / 0.18);
+            audioEngine.setDeckStemMix(
+              fromDeckId,
+              {
+                dry: Number((1 - 0.84 * duckCurve).toFixed(3)),
+                instrumental: Number((0.96 * duckCurve).toFixed(3)),
+                vocals: 0,
+                drumsBass: 0,
+              },
+              0.05
+            );
+          } else if (plan.stemDuckTarget === 'incoming') {
+            const restoreCurve = t < 0.45 ? 0 : Math.min(1, (t - 0.45) / 0.35);
+            audioEngine.setDeckStemMix(
+              toDeckId,
+              {
+                dry: Number((0.16 + 0.84 * restoreCurve).toFixed(3)),
+                instrumental: Number((0.96 * (1 - restoreCurve)).toFixed(3)),
+                vocals: 0,
+                drumsBass: 0,
+              },
+              0.05
+            );
+          }
+
+          // Crossfader & Channel Volume Envelopes Tailored to Active Technique
+          const fadeStartT = echoActiveNow
+            ? 0.08
+            : isHighImpactMode
+            ? 0.14
+            : beatPhaseLocked
+            ? 0.22
+            : 0.26;
+          const xfStartT = echoActiveNow ? 0.1 : isHighImpactMode ? 0.16 : 0.14;
+          const xfSpan = echoActiveNow ? 0.45 : isHighImpactMode ? 0.52 : 0.74;
           const xfProg = t <= xfStartT ? 0 : Math.min(1, (t - xfStartT) / xfSpan);
           const smoothXf = xfProg * xfProg * (3 - 2 * xfProg);
           const xf = startXf + (targetSide - startXf) * smoothXf;
 
-          // Incoming channel volume: Drop Cut opens punchily after outgoing bass sweeps out; Beatmatch blends smoothly 0..0.42
-          const iv = isDropCutMode
-            ? Math.max(0, Math.min(1, (t - 0.18) / 0.26))
+          const iv = echoActiveNow
+            ? Math.max(0, Math.min(1, (t - 0.08) / 0.22))
+            : isHighImpactMode
+            ? Math.max(0, Math.min(1, (t - 0.14) / 0.24))
             : Math.min(1, t / 0.42);
           const inVol = Number((0.5 * (1 - Math.cos(Math.PI * iv))).toFixed(3));
 
-          // Outgoing channel volume fades smoothly down to 0
-          const fadeEndT = isDropCutMode ? 0.68 : 0.88;
+          const fadeEndT = echoActiveNow ? 0.46 : isHighImpactMode ? 0.68 : 0.88;
           let outVol = startFromVol;
           if (t >= fadeEndT) {
             outVol = 0;
@@ -2621,7 +2978,7 @@ export default function App() {
             outVol = Number((startFromVol * 0.5 * (1 + Math.cos(Math.PI * ov))).toFixed(3));
           }
 
-          // Pro Club 3-Band EQ Choreography
+          // Technique-Adaptive 3-Band EQ & Filter Choreography
           let outHigh = startFromEq.high;
           let outMid = startFromEq.mid;
           let outLow = startFromEq.low;
@@ -2629,38 +2986,43 @@ export default function App() {
           let inHigh = -3.0;
           let inMid = -4.5;
           let inLow = -24;
-          let inFilter = 0.22;
+          let inFilter = 0.2;
           let nextPhase: AutoDjPhase = 'blending';
 
-          if (isDropCutMode) {
-            if (t < 0.28) {
+          const isEqCarve = activeTechnique === 'eq-mix';
+          const midCarveDepth = isEqCarve ? -6.5 : -4.5;
+
+          if (echoActiveNow || isHighImpactMode) {
+            if (t < 0.26) {
               nextPhase = 'blending';
-              const p1 = t / 0.28;
+              const p1 = t / 0.26;
               outLow = Number((startFromEq.low + (-24 - startFromEq.low) * p1).toFixed(1));
-              outMid = Number((startFromEq.mid - 4.0 * p1).toFixed(1));
-              outFilter = Number((startFromEq.filter + 0.52 * p1).toFixed(2));
-              inLow = -12;
-              inMid = -2.5;
-              inHigh = -1.5;
-              inFilter = 0.18;
+              outMid = Number((startFromEq.mid - (echoActiveNow ? 6.0 : 4.0) * p1).toFixed(1));
+              outFilter = Number(
+                (startFromEq.filter + (activeTechnique === 'filter-mix' ? 0.68 : 0.5) * p1).toFixed(2)
+              );
+              inLow = activeTechnique === 'drop-mix' || activeTechnique === 'cut-mix' ? -8 : -14;
+              inMid = -2.0;
+              inHigh = -1.0;
+              inFilter = activeTechnique === 'filter-mix' ? -0.32 * (1 - p1) : 0.14 * (1 - p1);
             } else if (t <= 0.52) {
               nextPhase = 'bass-swap';
-              const s = (t - 0.28) / 0.24;
+              const s = (t - 0.26) / 0.26;
               const smoothS = s * s * (3 - 2 * s);
               outLow = -24;
-              outMid = Number((startFromEq.mid - 4.0 - 8.0 * smoothS).toFixed(1));
+              outMid = Number((startFromEq.mid - 6.0 - 8.0 * smoothS).toFixed(1));
               outHigh = Number((startFromEq.high - 6.0 * smoothS).toFixed(1));
-              outFilter = Number((startFromEq.filter + 0.52 + 0.22 * smoothS).toFixed(2));
+              outFilter = Number((startFromEq.filter + 0.55 + 0.25 * smoothS).toFixed(2));
               inLow = Number((-12 + 12 * smoothS).toFixed(1));
-              inMid = Number((-2.5 + 2.5 * smoothS).toFixed(1));
-              inHigh = Number((-1.5 + 1.5 * smoothS).toFixed(1));
-              inFilter = Number((0.18 * (1 - smoothS)).toFixed(2));
+              inMid = Number((-2.0 + 2.0 * smoothS).toFixed(1));
+              inHigh = Number((-1.0 + 1.0 * smoothS).toFixed(1));
+              inFilter = 0;
             } else {
               nextPhase = 'gliding';
               outLow = -24;
-              outMid = -14;
-              outHigh = -10;
-              outFilter = 0.78;
+              outMid = -16;
+              outHigh = -12;
+              outFilter = 0.82;
               inLow = 0;
               inMid = 0;
               inHigh = 0;
@@ -2669,18 +3031,18 @@ export default function App() {
           } else if (t < 0.24) {
             nextPhase = 'blending';
             inLow = -24;
-            inMid = -4.5;
+            inMid = midCarveDepth;
             inHigh = -3.0;
-            inFilter = 0.22;
+            inFilter = 0.2;
           } else if (t < 0.4) {
             nextPhase = 'blending';
             const p2 = (t - 0.24) / 0.16;
             inLow = Number((-24 + 8 * p2).toFixed(1));
-            inMid = Number((-4.5 + 2.5 * p2).toFixed(1));
+            inMid = Number((midCarveDepth + Math.abs(midCarveDepth) * 0.55 * p2).toFixed(1));
             inHigh = Number((-3.0 + 2.5 * p2).toFixed(1));
-            inFilter = Number((0.22 - 0.16 * p2).toFixed(2));
+            inFilter = Number((0.2 - 0.14 * p2).toFixed(2));
             outHigh = Number((startFromEq.high - 2.0 * p2).toFixed(1));
-            outMid = Number((startFromEq.mid - 2.0 * p2).toFixed(1));
+            outMid = Number((startFromEq.mid - (isEqCarve ? 3.2 : 2.0) * p2).toFixed(1));
           } else if (t <= 0.62) {
             nextPhase = 'bass-swap';
             const s = (t - 0.4) / 0.22;
@@ -2690,7 +3052,7 @@ export default function App() {
             inMid = Number((-2.0 + 2.0 * smoothS).toFixed(1));
             inHigh = Number((-0.5 + 0.5 * smoothS).toFixed(1));
             inFilter = Number((0.06 * (1 - smoothS)).toFixed(2));
-            outMid = Number((startFromEq.mid - 2.0 - 3.5 * smoothS).toFixed(1));
+            outMid = Number((startFromEq.mid - 2.5 - 4.0 * smoothS).toFixed(1));
             outHigh = Number((startFromEq.high - 2.0 - 2.0 * smoothS).toFixed(1));
           } else {
             nextPhase = 'gliding';
@@ -2700,12 +3062,11 @@ export default function App() {
             inHigh = 0;
             inFilter = 0;
             outLow = -24;
-            outMid = Number((startFromEq.mid - 5.5 - 8.5 * sExit).toFixed(1));
+            outMid = Number((startFromEq.mid - 6.5 - 8.5 * sExit).toFixed(1));
             outHigh = Number((startFromEq.high - 4.0 - 5.0 * sExit).toFixed(1));
-            outFilter = Number((startFromEq.filter + 0.58 * sExit).toFixed(2));
+            outFilter = Number((startFromEq.filter + 0.62 * sExit).toFixed(2));
           }
 
-          // Drive Web Audio gains & crossfader directly at 60fps for zero-step smooth volume lowering
           const fromEqLive: ChannelEqState = {
             high: outHigh,
             mid: outMid,
@@ -2756,7 +3117,22 @@ export default function App() {
               autoMixTimerRef.current = null;
             }
 
-            // Stop outgoing track only after it has been smoothly silenced to 0.00 -> ZERO exit tail or cut!
+            if (outLoopEngaged) {
+              audioEngine.stopDeckIntroLoop(fromDeckId);
+              if (activeFromEl) {
+                try {
+                  activeFromEl.muted = false;
+                } catch {
+                  // Ignore
+                }
+              }
+            }
+            audioEngine.setDeckEchoOut(fromDeckId, { active: false });
+            audioEngine.setDeckHeadroomTrim(fromDeckId, 1.0);
+            audioEngine.setDeckHeadroomTrim(toDeckId, 1.0);
+            audioEngine.setDeckStemMode(fromDeckId, fromDeck.stemMode);
+            audioEngine.setDeckStemMode(toDeckId, toDeck.stemMode);
+
             audioEngine.setDeckAutoControlled(fromDeckId, false);
             setDeck(fromDeckId, (prev) => ({
               ...prev,
@@ -2786,8 +3162,8 @@ export default function App() {
             }));
 
             autoTransitionDeckRef.current = null;
+            standbyPlanRef.current = null;
 
-            // Lock incoming track cleanly at its natural BPM (1.0000x)
             audioEngine.setDeckAutoControlled(toDeckId, false);
             setDeck(toDeckId, (prev) => ({
               ...prev,
@@ -2797,7 +3173,6 @@ export default function App() {
             audioEngine.setDeckPlaybackRate(toDeckId, 1, true);
             setAutoDjPhase(mixerRef.current.autoMixEnabled ? 'standby' : 'idle');
 
-            // Pre-load & analyze next queued track onto idle deck
             if (mixerRef.current.autoMixEnabled && incomingTrack) {
               const steadyBpm =
                 incomingTrack.bpm ??
@@ -2821,7 +3196,6 @@ export default function App() {
         autoDjForceBlendNowRef.current = () => {
           startBlendLoop();
         };
-        // Predictive rAF Beat-1 Compás Trigger (~28ms ahead to absorb play() decode latency)
         const predictiveLeadSrc = 0.028 * Math.max(0.5, fromStartRate);
         const waitTriggerAtSrc = Math.max(liveFromTime, targetFromSrcSec - predictiveLeadSrc);
 
@@ -2845,7 +3219,6 @@ export default function App() {
           }
         };
 
-        // Safety timer if tab goes hidden mid-wait
         autoDjBeatTimerRef.current = window.setTimeout(() => {
           startBlendLoop();
         }, Math.max(120, beatWaitMs + 180));
@@ -2897,13 +3270,34 @@ export default function App() {
       return;
     }
 
+    const otherDeck = deckId === 'A' ? deckBRef.current : deckARef.current;
     const rate = activeDeck.playbackRate ?? 1;
     const realRemaining = (duration - currentTime) / Math.max(0.5, rate);
-    const triggerAtSec = computeTrackMixOutSec(
+
+    let triggerAtSec = computeTrackMixOutSec(
       activeDeck.track,
       duration,
       autoDjMixStyleRef.current
     );
+
+    // Use the musical decision engine's cue if standby track is analyzed and paired
+    if (activeDeck.track && otherDeck.track && !otherDeck.isPlaying && autoTransitionDeckRef.current === null) {
+      const pairKey = `${activeDeck.track.id}->${otherDeck.track.id}:${autoDjMixStyleRef.current}`;
+      let cachedPlan =
+        standbyPlanRef.current?.pairKey === pairKey ? standbyPlanRef.current.plan : null;
+      if (!cachedPlan) {
+        cachedPlan = planDjTransition({
+          outgoing: activeDeck.track,
+          incoming: otherDeck.track,
+          currentTimeSec: currentTime,
+          outgoingPlaybackRate: rate,
+          mixStyle: autoDjMixStyleRef.current,
+          isManual: false,
+        });
+        standbyPlanRef.current = { pairKey, plan: cachedPlan };
+      }
+      triggerAtSec = cachedPlan.outCueSec;
+    }
 
     // Keep live countdown & suggested mix cue synced
     const mixInSec =
@@ -2921,8 +3315,8 @@ export default function App() {
       ensureOppositeDeckQueued(deckId, activeDeck.track, false);
     }
 
-    // Anticipate ~2 beats + Pre-Sync window before Beat-1 of the Coro/Outro compás so audio hits Master cleanly ON Beat-1
-    const baseBpm = activeDeck.track?.bpm || 100;
+    // Anticipate ~2 beats + Pre-Sync window before Beat-1 of the planned exit point so audio hits Master cleanly ON Beat-1
+    const baseBpm = getInterpolatedBpmAt(activeDeck.track, currentTime, activeDeck.track?.bpm || 100);
     const beatSrcSec = 60 / Math.max(55, baseBpm);
     const prepareAtSec = Math.max(2.5, triggerAtSec - Math.min(2.4, beatSrcSec * 3.5));
 
@@ -3443,6 +3837,7 @@ export default function App() {
     (trackIds: string[]) => {
       if (!trackIds.length) return;
       let addedCount = 0;
+      const hadEmptyQueue = autoDjQueueIdsRef.current.length === 0;
       setAutoDjQueueIds((prev) => {
         const existing = new Set(prev);
         const toAdd = trackIds.filter((id) => !existing.has(id));
@@ -3452,6 +3847,21 @@ export default function App() {
         return next;
       });
       if (addedCount > 0) {
+        standbyPlanRef.current = null;
+        if (mixerRef.current.autoMixEnabled && autoTransitionDeckRef.current === null) {
+          const dA = deckARef.current;
+          const dB = deckBRef.current;
+          const activeDeckId: DeckId | null =
+            dA.isPlaying && !dB.isPlaying ? 'A' : dB.isPlaying && !dA.isPlaying ? 'B' : null;
+          if (activeDeckId) {
+            const activeDeck = activeDeckId === 'A' ? dA : dB;
+            const otherDeckId: DeckId = activeDeckId === 'A' ? 'B' : 'A';
+            const otherDeck = otherDeckId === 'A' ? dA : dB;
+            if (!otherDeck.track || deckConsumedRef.current[otherDeckId] || hadEmptyQueue) {
+              ensureOppositeDeckQueued(activeDeckId, activeDeck.track, true);
+            }
+          }
+        }
         showToast(
           addedCount === 1
             ? 'Canción añadida a Lista Auto DJ'
@@ -3461,7 +3871,7 @@ export default function App() {
         showToast('Esas canciones ya están en Lista Auto DJ');
       }
     },
-    [showToast]
+    [ensureOppositeDeckQueued, showToast]
   );
 
   const handleToggleTrackInAutoDjQueue = useCallback(

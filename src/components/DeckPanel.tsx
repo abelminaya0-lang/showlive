@@ -18,6 +18,7 @@ import { audioEngine } from '../audio/audioEngine';
 import { getOrCreateDemoTrackUrl } from '../audio/demoTracks';
 import { recoverPlayableObjectUrl } from '../audio/universalAudio';
 import { DeckId, DeckSource, DeckState, StemMode } from '../types/showlive';
+import type { GrooveProfile } from '../audio/dspAnalyzer';
 import {
   CHROMATIC_NOTES,
   formatKeyIntl,
@@ -60,6 +61,20 @@ interface DeckPanelProps {
     coroDropInSec: number;
     mixInCueSec: number;
     detectedKey?: string;
+    bpmConfidence?: number;
+    gridConfidence?: number;
+    keyConfidence?: number;
+    isVariableTempo?: boolean;
+    bpmRange?: [number, number];
+    segmentBpms?: Array<{ timeSec: number; bpm: number; clarity: number }>;
+    grooveProfile?: GrooveProfile;
+    normGainDb?: number;
+    frameStepSec?: number;
+    energyCurve?: number[];
+    bassCurve?: number[];
+    vocalCurve?: number[];
+    breaksSec?: number[];
+    dropsSec?: number[];
   }) => void;
   onTrackMediaRecovered?: (
     trackId: string,
@@ -383,6 +398,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
       const trackId = deck.track.id;
       audioEngine.analyzeAudioUrl(resolvedUrl).then((res) => {
         if (cancelled || !res) return;
+        audioEngine.setDeckLoudnessNormDb(deck.id, res.normGainDb);
         if (res.detectedBpm) {
           onDetectedBpm?.(res.detectedBpm, trackId);
         }
@@ -398,6 +414,20 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
           coroDropInSec: res.coroDropInSec,
           mixInCueSec: res.mixInCueSec,
           detectedKey: res.detectedKey,
+          bpmConfidence: res.bpmConfidence,
+          gridConfidence: res.gridConfidence,
+          keyConfidence: res.keyConfidence,
+          isVariableTempo: res.isVariableTempo,
+          bpmRange: res.bpmRange,
+          segmentBpms: res.segmentBpms,
+          grooveProfile: res.grooveProfile,
+          normGainDb: res.normGainDb,
+          frameStepSec: res.frameStepSec,
+          energyCurve: res.energyCurve,
+          bassCurve: res.bassCurve,
+          vocalCurve: res.vocalCurve,
+          breaksSec: res.breaksSec,
+          dropsSec: res.dropsSec,
         });
       });
     }

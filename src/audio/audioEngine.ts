@@ -5,6 +5,7 @@ import {
   StemMode,
   TriggerMode,
 } from '../types/showlive';
+import { analyzeAudioBufferDsp, AudioAnalysisSummary } from './dspAnalyzer';
 import { encodeWav, synthesizeFxBuffer } from './demoTracks';
 
 export interface DeckWaveformData {
@@ -159,6 +160,15 @@ interface DeckGraph {
   stemInstGroup: GainNode;
   stemVocalGroup: GainNode;
   stemDrumsGroup: GainNode;
+  // Loudness Normalization & Headroom
+  normGain: GainNode;
+  headroomGain: GainNode;
+  // Beat-Synced Echo Out FX Bus
+  echoSendGain: GainNode;
+  echoFilter: BiquadFilterNode;
+  echoDelay: DelayNode;
+  echoFeedback: GainNode;
+  echoWetGain: GainNode;
   // 3-band EQ + Combo Filter
   eqLow: BiquadFilterNode;
   eqMid: BiquadFilterNode;
@@ -188,6 +198,7 @@ class ShowLiveAudioEngine {
   private deckPflCue: Record<DeckId, boolean> = { A: false, B: false };
   private fxBufferCache = new Map<string, AudioBuffer>();
   private urlBufferCache = new Map<string, AudioBuffer>();
+  private urlAnalysisCache = new Map<string, AudioAnalysisSummary>();
   private trackDecodeUrls: string[] = [];
 
   private cacheTrackAudioBuffer(url: string, buffer: AudioBuffer) {
@@ -205,22 +216,7 @@ class ShowLiveAudioEngine {
   private waveformUrls: string[] = [];
   private waveformListeners = new Set<() => void>();
   private bufferWaveformCache = new WeakMap<AudioBuffer, DeckWaveformData>();
-  private bufferAnalysisCache = new WeakMap<
-    AudioBuffer,
-    {
-      introStartSec: number;
-      mixInCueSec: number;
-      outroStartSec: number;
-      beatOffsetSec: number;
-      barOffsetSec: number;
-      coroStartSec: number;
-      coroMixOutSec: number;
-      coroDropInSec: number;
-      detectedBpm: number;
-      detectedKey?: string;
-      autoBeats: 4 | 8;
-    }
-  >();
+  private bufferAnalysisCache = new WeakMap<AudioBuffer, AudioAnalysisSummary>();
   private activePadSources = new Map<number, AudioBufferSourceNode[]>();
   private activeLoopPadIds = new Set<number>();
   private deckLoops: Record<
@@ -411,6 +407,31 @@ class ShowLiveAudioEngine {
     drumsHigh.connect(stemDrumsGroup);
     stemDrumsGroup.connect(stemOutput);
 
+    // Loudness normalization & live headroom protection
+    const normGain = ctx.createGain();
+    normGain.gain.value = 1.0;
+
+    const headroomGain = ctx.createGain();
+    headroomGain.gain.value = 1.0;
+
+    // Beat-Synced Echo Out FX chain (post-filter so echoes ring naturally after dry fader drops to 0)
+    const echoSendGain = ctx.createGain();
+    echoSendGain.gain.value = 0;
+
+    const echoFilter = ctx.createBiquadFilter();
+    echoFilter.type = 'bandpass';
+    echoFilter.frequency.value = 1350;
+    echoFilter.Q.value = 0.55;
+
+    const echoDelay = ctx.createDelay(2.0);
+    echoDelay.delayTime.value = 0.375;
+
+    const echoFeedback = ctx.createGain();
+    echoFeedback.gain.value = 0.44;
+
+    const echoWetGain = ctx.createGain();
+    echoWetGain.gain.value = 0;
+
     // 3-Band EQ
     const eqLow = ctx.createBiquadFilter();
     eqLow.type = 'lowshelf';
@@ -445,14 +466,28 @@ class ShowLiveAudioEngine {
     const freqData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
 
     pitchShifter.output.connect(stemInput);
-    stemOutput.connect(eqLow);
+    stemOutput.connect(normGain);
+    normGain.connect(headroomGain);
+    headroomGain.connect(eqLow);
     eqLow.connect(eqMid);
     eqMid.connect(eqHigh);
     eqHigh.connect(comboFilter);
+
+    // Dry channel & PFL cue
     comboFilter.connect(channelGain);
     comboFilter.connect(cueTapGain);
     cueTapGain.connect(this.cueBusGain!);
     channelGain.connect(crossfadeGain);
+
+    // Echo Out feedback loop & wet bus
+    comboFilter.connect(echoSendGain);
+    echoSendGain.connect(echoDelay);
+    echoDelay.connect(echoFeedback);
+    echoFeedback.connect(echoFilter);
+    echoFilter.connect(echoDelay);
+    echoDelay.connect(echoWetGain);
+    echoWetGain.connect(crossfadeGain);
+
     crossfadeGain.connect(analyser);
     analyser.connect(this.deckMasterDuckGain || this.masterLimiter!);
 
@@ -466,6 +501,13 @@ class ShowLiveAudioEngine {
       stemInstGroup,
       stemVocalGroup,
       stemDrumsGroup,
+      normGain,
+      headroomGain,
+      echoSendGain,
+      echoFilter,
+      echoDelay,
+      echoFeedback,
+      echoWetGain,
       eqLow,
       eqMid,
       eqHigh,
@@ -514,6 +556,98 @@ class ShowLiveAudioEngine {
     graph.stemInstGroup.gain.setTargetAtTime(mode === 'instrumental' ? 1 : 0, now, 0.03);
     graph.stemVocalGroup.gain.setTargetAtTime(mode === 'vocals' ? 1 : 0, now, 0.03);
     graph.stemDrumsGroup.gain.setTargetAtTime(mode === 'drums_bass' ? 1 : 0, now, 0.03);
+  }
+
+  public setDeckStemMix(
+    deckId: DeckId,
+    weights: { dry: number; instrumental: number; vocals: number; drumsBass: number },
+    glideSec = 0.06
+  ) {
+    const ctx = this.ensureContext();
+    const graph = this.ensureDeckGraph(deckId);
+    const now = ctx.currentTime;
+    const tc = Math.max(0.015, glideSec);
+    graph.stemDry.gain.setTargetAtTime(Math.max(0, Math.min(1.2, weights.dry)), now, tc);
+    graph.stemInstGroup.gain.setTargetAtTime(Math.max(0, Math.min(1.2, weights.instrumental)), now, tc);
+    graph.stemVocalGroup.gain.setTargetAtTime(Math.max(0, Math.min(1.2, weights.vocals)), now, tc);
+    graph.stemDrumsGroup.gain.setTargetAtTime(Math.max(0, Math.min(1.2, weights.drumsBass)), now, tc);
+  }
+
+  public setDeckLoudnessNormDb(deckId: DeckId, gainDb: number) {
+    const ctx = this.ensureContext();
+    const graph = this.ensureDeckGraph(deckId);
+    const clampedDb = Math.max(-9, Math.min(5.5, Number.isFinite(gainDb) ? gainDb : 0));
+    const lin = Math.pow(10, clampedDb / 20);
+    graph.normGain.gain.setTargetAtTime(lin, ctx.currentTime, 0.08);
+  }
+
+  public setDeckHeadroomTrim(deckId: DeckId, multiplier: number) {
+    const ctx = this.ensureContext();
+    const graph = this.ensureDeckGraph(deckId);
+    const clamped = Math.max(0.65, Math.min(1.0, Number.isFinite(multiplier) ? multiplier : 1));
+    graph.headroomGain.gain.setTargetAtTime(clamped, ctx.currentTime, 0.04);
+  }
+
+  public setDeckEchoOut(
+    deckId: DeckId,
+    options: {
+      active: boolean;
+      bpm?: number;
+      echoBeats?: 0.5 | 0.75;
+      sendLevel?: number;
+      wetLevel?: number;
+      feedback?: number;
+    }
+  ) {
+    const ctx = this.ensureContext();
+    const graph = this.ensureDeckGraph(deckId);
+    const now = ctx.currentTime;
+    if (options.active) {
+      const bpm = Math.max(55, Math.min(190, options.bpm || 105));
+      const beats = options.echoBeats ?? 0.75;
+      const delaySec = Math.max(0.12, Math.min(1.4, (60 / bpm) * beats));
+      graph.echoDelay.delayTime.setTargetAtTime(delaySec, now, 0.02);
+      graph.echoFeedback.gain.setTargetAtTime(
+        Math.max(0, Math.min(0.62, options.feedback ?? 0.45)),
+        now,
+        0.03
+      );
+      graph.echoSendGain.gain.setTargetAtTime(
+        Math.max(0, Math.min(1.0, options.sendLevel ?? 0.85)),
+        now,
+        0.025
+      );
+      graph.echoWetGain.gain.setTargetAtTime(
+        Math.max(0, Math.min(0.95, options.wetLevel ?? 0.74)),
+        now,
+        0.03
+      );
+    } else {
+      graph.echoSendGain.gain.setTargetAtTime(0, now, 0.03);
+      graph.echoFeedback.gain.setTargetAtTime(0, now, 0.06);
+      graph.echoWetGain.gain.setTargetAtTime(0, now, 0.08);
+    }
+  }
+
+  public getAudioContextTime(): number {
+    return this.ctx ? this.ctx.currentTime : performance.now() / 1000;
+  }
+
+  public getMasterLimiterReduction(): number {
+    return this.masterLimiter ? this.masterLimiter.reduction : 0;
+  }
+
+  public getCachedUrlAnalysis(url?: string | null): AudioAnalysisSummary | null {
+    if (!url) return null;
+    const cached = this.urlAnalysisCache.get(url);
+    if (cached) return cached;
+    const buf = this.urlBufferCache.get(url);
+    if (buf) {
+      const a = this.analyzeBufferIntro(buf);
+      this.urlAnalysisCache.set(url, a);
+      return a;
+    }
+    return null;
   }
 
   public setDeckAutoControlled(deckId: DeckId, active: boolean) {
@@ -2022,67 +2156,11 @@ class ShowLiveAudioEngine {
     return Math.max(minValid, Math.min(maxValid, idealSample));
   }
 
-  public analyzeBufferIntro(buffer: AudioBuffer): {
-    introStartSec: number;
-    mixInCueSec: number;
-    outroStartSec: number;
-    beatOffsetSec: number;
-    barOffsetSec: number;
-    coroStartSec: number;
-    coroMixOutSec: number;
-    coroDropInSec: number;
-    detectedBpm: number;
-    detectedKey?: string;
-    autoBeats: 4 | 8;
-  } {
+  public analyzeBufferIntro(buffer: AudioBuffer): AudioAnalysisSummary {
     const cached = this.bufferAnalysisCache.get(buffer);
     if (cached) return cached;
 
-    const rawIntroSample = this.detectIntroStartSample(buffer);
-    const detectedBpm = this.estimateBpmFromBuffer(buffer, rawIntroSample);
-    const { beatOffsetSec, barOffsetSec, snappedIntroSec } = this.detectBeatGridOffset(
-      buffer,
-      rawIntroSample,
-      detectedBpm
-    );
-    const snappedIntroSample = Math.min(
-      buffer.length - 1,
-      Math.round(snappedIntroSec * buffer.sampleRate)
-    );
-    const autoBeats = this.detectBestLoopBeats(buffer, snappedIntroSample, detectedBpm);
-    const mixInCueSec = this.detectMixInCueSec(
-      buffer,
-      snappedIntroSec,
-      barOffsetSec,
-      detectedBpm
-    );
-    const outroSample = this.detectOutroStartSample(
-      buffer,
-      snappedIntroSample,
-      barOffsetSec,
-      detectedBpm
-    );
-    const { coroStartSec, coroMixOutSec, coroDropInSec } = this.detectChorusAndMixPoints(
-      buffer,
-      snappedIntroSec,
-      barOffsetSec,
-      detectedBpm
-    );
-    const detectedKey = this.detectMusicalKeyFromBuffer(buffer);
-
-    const result = {
-      introStartSec: snappedIntroSec,
-      mixInCueSec,
-      outroStartSec: Number((outroSample / buffer.sampleRate).toFixed(3)),
-      beatOffsetSec,
-      barOffsetSec,
-      coroStartSec,
-      coroMixOutSec,
-      coroDropInSec,
-      detectedBpm,
-      detectedKey,
-      autoBeats,
-    };
+    const result = analyzeAudioBufferDsp(buffer);
     this.bufferAnalysisCache.set(buffer, result);
     return result;
   }
@@ -2215,20 +2293,10 @@ class ShowLiveAudioEngine {
     };
   }
 
-  public async analyzeAudioUrl(url: string): Promise<{
-    introStartSec: number;
-    mixInCueSec: number;
-    outroStartSec: number;
-    beatOffsetSec: number;
-    barOffsetSec: number;
-    coroStartSec: number;
-    coroMixOutSec: number;
-    coroDropInSec: number;
-    detectedBpm: number;
-    detectedKey?: string;
-    autoBeats: 4 | 8;
-  } | null> {
+  public async analyzeAudioUrl(url: string): Promise<AudioAnalysisSummary | null> {
     if (!url) return null;
+    const cachedSummary = this.urlAnalysisCache.get(url);
+    if (cachedSummary) return cachedSummary;
     const ctx = this.ensureContext();
     let buffer = this.urlBufferCache.get(url);
     if (!buffer) {
@@ -2242,6 +2310,7 @@ class ShowLiveAudioEngine {
       }
     }
     const analysis = this.analyzeBufferIntro(buffer);
+    this.urlAnalysisCache.set(url, analysis);
     if (!this.urlWaveformCache.has(url)) {
       const wf = this.extractWaveformData(buffer);
       this.cacheWaveformForUrl(url, wf);
@@ -2311,6 +2380,7 @@ class ShowLiveAudioEngine {
     clipBuf.copyToChannel(sliceR, 1);
     this.urlBufferCache.set(clipUrl, clipBuf);
     this.bufferAnalysisCache.set(clipBuf, {
+      ...analysis,
       introStartSec,
       mixInCueSec: introStartSec,
       outroStartSec: Math.max(introStartSec + 2, clipEndSec - 2),
