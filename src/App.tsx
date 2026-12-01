@@ -1303,7 +1303,21 @@ export default function App() {
       const maxOutSec = Math.max(minOutSec + 1, duration - minTailSec);
 
       let rawTarget: number | null = null;
-      if (style === 'coro') {
+      if (style === 'any') {
+        const minAnySec = Math.max(6, Math.min(18, duration * 0.24));
+        const anyAnchor = Math.max(minAnySec, Math.min(maxOutSec, duration * 0.36));
+        const bpmAny = track?.bpm;
+        if (bpmAny && bpmAny > 40) {
+          const barSec = (60 / bpmAny) * 4;
+          const barOff = track?.barOffsetSec ?? track?.beatOffsetSec ?? track?.introStartSec ?? 0;
+          const k = Math.round((anyAnchor - barOff) / barSec);
+          const snapped = barOff + k * barSec;
+          if (snapped >= minAnySec && snapped <= maxOutSec) {
+            return Number(snapped.toFixed(3));
+          }
+        }
+        return Number(anyAnchor.toFixed(3));
+      } else if (style === 'coro') {
         const lyricChorus = extractChorusFromLyrics(track?.lyrics);
         const lyricTarget =
           lyricChorus.lastChorusEndSec ??
@@ -2892,14 +2906,15 @@ export default function App() {
     );
 
     // Keep live countdown & suggested mix cue synced
-    const mixInSec = Math.max(0, Math.round((triggerAtSec - currentTime) / Math.max(0.5, rate)));
-    if (autoTransitionDeckRef.current === null) {
-      setAutoDjNextInfo((prev) =>
-        prev.mixInSec === mixInSec && prev.suggestedMixOutSec === triggerAtSec
-          ? prev
-          : { ...prev, mixInSec, suggestedMixOutSec: triggerAtSec }
-      );
-    }
+    const mixInSec =
+      autoTransitionDeckRef.current !== null
+        ? 0
+        : Math.max(0, Math.ceil((triggerAtSec - currentTime) / Math.max(0.5, rate)));
+    setAutoDjNextInfo((prev) =>
+      prev.mixInSec === mixInSec && prev.suggestedMixOutSec === triggerAtSec
+        ? prev
+        : { ...prev, mixInSec, suggestedMixOutSec: triggerAtSec }
+    );
 
     // Proactively ensure opposite deck is pre-loaded & analyzed before mix point
     if (realRemaining <= 28 && autoTransitionDeckRef.current !== deckId) {
@@ -3319,13 +3334,34 @@ export default function App() {
         }
       }
 
+      const activeLeadDeck = dA.isPlaying ? dA : dB.isPlaying ? dB : dA.track ? dA : dB;
+      if (activeLeadDeck?.track && activeLeadDeck.duration > 5) {
+        const trig = computeTrackMixOutSec(
+          activeLeadDeck.track,
+          activeLeadDeck.duration,
+          autoDjMixStyleRef.current
+        );
+        const initialCountdown = Math.max(
+          0,
+          Math.ceil((trig - activeLeadDeck.currentTime) / Math.max(0.5, activeLeadDeck.playbackRate ?? 1))
+        );
+        setAutoDjNextInfo((prev) => ({
+          ...prev,
+          mixInSec: initialCountdown,
+          suggestedMixOutSec: trig,
+        }));
+      }
+
       showToast(
         autoDjMixStyleRef.current === 'coro'
-          ? `Auto DJ ON (${chosenSource.label}): pre-sync BPM y mezcla en Coro/Drop`
-          : `Auto DJ ON (${chosenSource.label}): tema completo y mezcla exacta al final`
+          ? `Auto DJ ON (${chosenSource.label}): pre-sync BPM y mezcla en Coro`
+          : autoDjMixStyleRef.current === 'any'
+          ? `Auto DJ ON (${chosenSource.label}): mezcla automática en cualquier parte`
+          : `Auto DJ ON (${chosenSource.label}): tema completo y mezcla en la Cola`
       );
     },
     [
+      computeTrackMixOutSec,
       ensureOppositeDeckQueued,
       getAutoDjPool,
       loadPoolTrackToDeck,
@@ -3366,17 +3402,42 @@ export default function App() {
     }
   };
 
-  const handleToggleAutoDjMixStyle = useCallback(() => {
-    setAutoDjMixStyle((prev) => {
-      const next = prev === 'coro' ? 'outro' : 'coro';
+  const handleSetAutoDjMixStyle = useCallback(
+    (next: AutoDjMixStyle) => {
+      autoDjMixStyleRef.current = next;
+      setAutoDjMixStyle(next);
+      const dA = deckARef.current;
+      const dB = deckBRef.current;
+      const active = dA.isPlaying ? dA : dB.isPlaying ? dB : dA.track ? dA : dB;
+      if (active?.track && active.duration > 5) {
+        const trig = computeTrackMixOutSec(active.track, active.duration, next);
+        const rem =
+          autoTransitionDeckRef.current !== null
+            ? 0
+            : Math.max(0, Math.ceil((trig - active.currentTime) / Math.max(0.5, active.playbackRate ?? 1)));
+        setAutoDjNextInfo((prev) => ({
+          ...prev,
+          mixInSec: rem,
+          suggestedMixOutSec: trig,
+        }));
+      }
       showToast(
         next === 'outro'
-          ? 'Auto DJ: tocará la canción completa y mezclará al Final'
-          : 'Auto DJ: mezclará antes, en el Coro sugerido'
+          ? 'Auto DJ: tocará completo y mezclará en la Cola'
+          : next === 'any'
+          ? 'Auto DJ: mezclará en cualquier parte al próximo compás'
+          : 'Auto DJ: mezclará cuando suene el Coro'
       );
-      return next;
-    });
-  }, [showToast]);
+    },
+    [computeTrackMixOutSec, showToast]
+  );
+
+  const handleToggleAutoDjMixStyle = useCallback(() => {
+    const order: AutoDjMixStyle[] = ['coro', 'outro', 'any'];
+    const curIdx = order.indexOf(autoDjMixStyleRef.current);
+    const next = order[(curIdx + 1) % order.length];
+    handleSetAutoDjMixStyle(next);
+  }, [handleSetAutoDjMixStyle]);
 
   const handleAddTracksToAutoDjQueue = useCallback(
     (trackIds: string[]) => {
@@ -4614,13 +4675,14 @@ export default function App() {
               onUnloadTrack={() => handleUnloadDeck('A')}
               onCaptureIntroToPad={handleCaptureDeckIntro}
               onPlaybackError={(msg) => showToast(msg)}
-              onDetectedBpm={(bpm) => {
-                const trackId = deckARef.current.track?.id;
+              onDetectedBpm={(bpm, analyzedTrackId) => {
+                const trackId = analyzedTrackId || deckARef.current.track?.id;
                 if (trackId?.startsWith('drive-')) {
                   setCachedDriveTrackAnalysis(trackId, { bpm });
                 }
                 setDeckA((p) => {
                   if (!p.track) return p;
+                  if (analyzedTrackId && p.track.id !== analyzedTrackId) return p;
                   if (p.track.sourceType === 'demo' && p.track.bpm) return p;
                   if (hasExplicitBpmTag(p.track.name) && p.track.bpm) return p;
                   return { ...p, track: { ...p.track, bpm } };
@@ -4656,6 +4718,7 @@ export default function App() {
               }
               onToggleAutoMix={handleToggleAutoMix}
               onManualCrossfadeNow={handleManualCrossfadeNow}
+              onChangeAutoDjMixStyle={handleSetAutoDjMixStyle}
               onFocusFiles={() => {
                 setLibraryTab('local');
                 setMobileTab('library');
@@ -4725,13 +4788,14 @@ export default function App() {
               onUnloadTrack={() => handleUnloadDeck('B')}
               onCaptureIntroToPad={handleCaptureDeckIntro}
               onPlaybackError={(msg) => showToast(msg)}
-              onDetectedBpm={(bpm) => {
-                const trackId = deckBRef.current.track?.id;
+              onDetectedBpm={(bpm, analyzedTrackId) => {
+                const trackId = analyzedTrackId || deckBRef.current.track?.id;
                 if (trackId?.startsWith('drive-')) {
                   setCachedDriveTrackAnalysis(trackId, { bpm });
                 }
                 setDeckB((p) => {
                   if (!p.track) return p;
+                  if (analyzedTrackId && p.track.id !== analyzedTrackId) return p;
                   if (p.track.sourceType === 'demo' && p.track.bpm) return p;
                   if (hasExplicitBpmTag(p.track.name) && p.track.bpm) return p;
                   return { ...p, track: { ...p.track, bpm } };

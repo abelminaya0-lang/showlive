@@ -1,7 +1,13 @@
 import React, { useEffect } from 'react';
 import { ArrowLeftRight, Disc3, FolderOpen, Headphones } from 'lucide-react';
 import { audioEngine } from '../audio/audioEngine';
-import { AutoDjStatus, ChannelEqState, DeckId, MixerState } from '../types/showlive';
+import {
+  AutoDjMixStyle,
+  AutoDjStatus,
+  ChannelEqState,
+  DeckId,
+  MixerState,
+} from '../types/showlive';
 import { MixerSpectrogram } from './MixerSpectrogram';
 
 interface MixerPanelProps {
@@ -13,6 +19,7 @@ interface MixerPanelProps {
   onChangeCrossfader: (value: number) => void;
   onToggleAutoMix: () => void;
   onManualCrossfadeNow: () => void;
+  onChangeAutoDjMixStyle?: (style: AutoDjMixStyle) => void;
   onFocusFiles: () => void;
   deckAPlaying?: boolean;
   deckBPlaying?: boolean;
@@ -245,6 +252,7 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
   onChangeCrossfader,
   onToggleAutoMix,
   onManualCrossfadeNow,
+  onChangeAutoDjMixStyle,
   onFocusFiles,
   deckAPlaying = false,
   deckBPlaying = false,
@@ -428,15 +436,43 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={onManualCrossfadeNow}
-          className="w-full h-[18px] xl:h-[24px] px-2 rounded border border-[#EC287B]/75 bg-[#EC287B]/15 hover:bg-[#EC287B] text-[#F472B6] hover:text-white text-[9px] xl:text-[10px] font-extrabold tracking-wide flex items-center justify-center gap-1.5 cursor-pointer transition-all shadow-[0_0_10px_rgba(236,40,123,0.18)] whitespace-nowrap"
-          title="Mezclar Ahora manualmente o acelerar la transición en curso cuadrando el golpe y BPM"
-        >
-          <ArrowLeftRight className="w-3 h-3 shrink-0" />
-          <span>Mezclar Ahora</span>
-        </button>
+        <div className="flex items-center gap-1 w-full">
+          <button
+            type="button"
+            onClick={onManualCrossfadeNow}
+            className="flex-1 min-w-0 h-[18px] xl:h-[24px] px-1.5 rounded border border-[#EC287B]/75 bg-[#EC287B]/15 hover:bg-[#EC287B] text-[#F472B6] hover:text-white text-[9px] xl:text-[10px] font-extrabold tracking-wide flex items-center justify-center gap-1 cursor-pointer transition-all shadow-[0_0_10px_rgba(236,40,123,0.18)] whitespace-nowrap"
+            title="Mezclar Ahora manualmente o acelerar la transición en curso cuadrando el golpe y BPM"
+          >
+            <ArrowLeftRight className="w-3 h-3 shrink-0" />
+            <span>Mezclar Ahora</span>
+          </button>
+
+          {mixer.autoMixEnabled && (
+            <div
+              className={`h-[18px] xl:h-[24px] px-1.5 rounded border font-mono-tabular text-[9px] xl:text-[10px] font-extrabold flex items-center justify-center whitespace-nowrap shrink-0 ${
+                autoDjStatus?.phase === 'cueing' ||
+                autoDjStatus?.phase === 'blending' ||
+                autoDjStatus?.phase === 'bass-swap' ||
+                autoDjStatus?.phase === 'gliding'
+                  ? 'border-[#34D399]/70 bg-[#34D399]/18 text-[#34D399] animate-pulse'
+                  : autoDjStatus?.mixInSec != null && autoDjStatus.mixInSec <= 5
+                  ? 'border-[#FACC15]/75 bg-[#FACC15]/15 text-[#FACC15]'
+                  : 'border-[#22D3EE]/55 bg-[#22D3EE]/12 text-[#67E8F9]'
+              }`}
+              title="Tiempo restante para lanzar automáticamente la siguiente canción"
+            >
+              {autoDjStatus?.phase === 'cueing'
+                ? 'PRE-SYNC'
+                : autoDjStatus?.phase === 'blending' ||
+                  autoDjStatus?.phase === 'bass-swap' ||
+                  autoDjStatus?.phase === 'gliding'
+                ? 'MEZCLA'
+                : autoDjStatus?.mixInSec != null
+                ? `EN ${autoDjStatus.mixInSec}s`
+                : '--s'}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* DESKTOP & TABLET 4-COLUMN HARDWARE MIXER (md+) */}
@@ -758,17 +794,73 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
         </div>
       </div>
 
-      {/* Auto DJ Next Track + BPM Sync Readout (when active) */}
-      {mixer.autoMixEnabled && autoDjStatus?.nextTrackName && (
-        <div className="mt-0.5 flex items-center justify-between gap-1 px-1.5 py-0.5 rounded bg-[#091314] border border-[#34D399]/40 shrink-0">
-          <span className="text-[8px] font-bold text-[#34D399] truncate min-w-0">
-            Sig: {autoDjStatus.nextTrackName}
-          </span>
-          {autoDjStatus.syncModeLabel && (
-            <span className="text-[8px] font-mono-tabular font-bold text-[#FACC15] shrink-0">
-              {autoDjStatus.syncModeLabel}
+      {/* Auto DJ Live Countdown + Mix Point (Coro / Cola / Cualquier parte) + Next Track */}
+      {mixer.autoMixEnabled && (
+        <div className="mt-0.5 flex flex-col gap-0.5 px-1.5 py-0.5 rounded bg-[#091314] border border-[#34D399]/40 shrink-0">
+          <div className="flex items-center justify-between gap-1 min-w-0">
+            <span className="text-[8px] xl:text-[9px] font-bold text-[#34D399] truncate min-w-0">
+              {autoDjStatus?.nextTrackName
+                ? `Sig: ${autoDjStatus.nextTrackName}`
+                : 'Auto DJ listo'}
             </span>
-          )}
+            <span
+              className={`text-[8px] xl:text-[9px] font-mono-tabular font-extrabold shrink-0 ${
+                autoDjStatus?.phase &&
+                autoDjStatus.phase !== 'idle' &&
+                autoDjStatus.phase !== 'standby'
+                  ? 'text-[#34D399]'
+                  : autoDjStatus?.mixInSec != null && autoDjStatus.mixInSec <= 5
+                  ? 'text-[#FACC15]'
+                  : 'text-[#67E8F9]'
+              }`}
+            >
+              {autoDjStatus?.phase === 'cueing'
+                ? 'Cuadrando...'
+                : autoDjStatus?.phase === 'blending' ||
+                  autoDjStatus?.phase === 'bass-swap' ||
+                  autoDjStatus?.phase === 'gliding'
+                ? 'Bajando vol...'
+                : autoDjStatus?.mixInSec != null
+                ? `Lanza en ${autoDjStatus.mixInSec}s`
+                : autoDjStatus?.syncModeLabel || ''}
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-1">
+            {onChangeAutoDjMixStyle ? (
+              <div className="flex items-center gap-0.5 flex-1 min-w-0">
+                {(
+                  [
+                    { id: 'coro', label: 'Coro', title: 'Mezclar al llegar al Coro' },
+                    { id: 'outro', label: 'Cola', title: 'Tocar completo y mezclar en la Cola' },
+                    { id: 'any', label: 'Cualq.', title: 'Mezclar en cualquier parte al próximo compás' },
+                  ] as const
+                ).map((mode) => {
+                  const active = (autoDjStatus?.mixStyle ?? 'coro') === mode.id;
+                  return (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={() => onChangeAutoDjMixStyle(mode.id)}
+                      title={mode.title}
+                      className={`flex-1 py-[1px] rounded text-[8px] font-extrabold cursor-pointer transition-colors border ${
+                        active
+                          ? 'bg-[#FACC15] border-[#FACC15] text-[#090A0E]'
+                          : 'bg-[#0D1017] border-white/10 text-slate-300 hover:border-white/30'
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+            {autoDjStatus?.syncModeLabel && (
+              <span className="text-[7.5px] font-mono-tabular font-bold text-[#FACC15] shrink-0 truncate max-w-[92px]">
+                {autoDjStatus.syncModeLabel}
+              </span>
+            )}
+          </div>
         </div>
       )}
 

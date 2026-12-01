@@ -47,7 +47,7 @@ interface DeckPanelProps {
   onUnloadTrack?: () => void;
   onCaptureIntroToPad?: (deckId: DeckId) => void;
   onPlaybackError?: (message: string) => void;
-  onDetectedBpm?: (bpm: number) => void;
+  onDetectedBpm?: (bpm: number, trackId?: string) => void;
   onTrackAnalysis?: (analysis: {
     trackId: string;
     detectedBpm: number;
@@ -384,7 +384,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
       audioEngine.analyzeAudioUrl(resolvedUrl).then((res) => {
         if (cancelled || !res) return;
         if (res.detectedBpm) {
-          onDetectedBpm?.(res.detectedBpm);
+          onDetectedBpm?.(res.detectedBpm, trackId);
         }
         onTrackAnalysis?.({
           trackId,

@@ -82,7 +82,7 @@ export interface DeckState {
 }
 
 export type AutoDjSourceType = 'all-local' | 'playlist' | 'drive' | 'queue';
-export type AutoDjMixStyle = 'coro' | 'outro';
+export type AutoDjMixStyle = 'coro' | 'outro' | 'any';
 export type AutoDjPhase =
   | 'idle'
   | 'standby'

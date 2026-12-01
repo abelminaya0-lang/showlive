@@ -692,13 +692,17 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                   )}
                   {autoDjStatus.suggestedMixOutSec != null && (
                     <span className="px-1.5 py-0.5 rounded bg-[#22D3EE]/12 border border-[#22D3EE]/35 text-[#67E8F9] font-mono-tabular font-bold text-[10px] shrink-0">
-                      {autoDjStatus.mixStyle === 'outro' ? 'Final' : 'Coro'}{' '}
+                      {autoDjStatus.mixStyle === 'outro'
+                        ? 'Cola'
+                        : autoDjStatus.mixStyle === 'any'
+                        ? 'Cualq.'
+                        : 'Coro'}{' '}
                       {Math.floor(autoDjStatus.suggestedMixOutSec / 60)}:
                       {Math.floor(autoDjStatus.suggestedMixOutSec % 60)
                         .toString()
                         .padStart(2, '0')}
-                      {autoDjStatus.mixInSec != null && autoDjStatus.mixInSec > 0
-                        ? ` (${autoDjStatus.mixInSec}s)`
+                      {autoDjStatus.mixInSec != null
+                        ? ` · en ${autoDjStatus.mixInSec}s`
                         : ''}
                     </span>
                   )}
@@ -709,13 +713,19 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                       type="button"
                       onClick={onToggleAutoDjMixStyle}
                       className={`px-2 py-0.5 rounded border text-[10px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
-                        autoDjStatus.mixStyle !== 'outro'
-                          ? 'bg-[#FACC15]/15 border-[#FACC15]/60 text-[#FACC15]'
-                          : 'bg-[#34D399]/15 border-[#34D399]/60 text-[#34D399]'
+                        autoDjStatus.mixStyle === 'outro'
+                          ? 'bg-[#34D399]/15 border-[#34D399]/60 text-[#34D399]'
+                          : autoDjStatus.mixStyle === 'any'
+                          ? 'bg-[#22D3EE]/15 border-[#22D3EE]/60 text-[#22D3EE]'
+                          : 'bg-[#FACC15]/15 border-[#FACC15]/60 text-[#FACC15]'
                       }`}
-                      title="Cambiar punto automático de mezcla: al Final (canción completa) o en el Coro"
+                      title="Cambiar punto automático de mezcla: Coro, Cola o Cualquier parte"
                     >
-                      {autoDjStatus.mixStyle === 'outro' ? 'Modo: Completa' : 'Modo: Coro'}
+                      {autoDjStatus.mixStyle === 'outro'
+                        ? 'Modo: Cola'
+                        : autoDjStatus.mixStyle === 'any'
+                        ? 'Modo: Cualq.'
+                        : 'Modo: Coro'}
                     </button>
                   )}
                   {onManualCrossfadeNow && (
@@ -958,12 +968,18 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                     type="button"
                     onClick={onToggleAutoDjMixStyle}
                     className={`px-2.5 py-1 rounded border text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
-                      autoDjStatus?.mixStyle !== 'outro'
-                        ? 'bg-[#FACC15]/15 border-[#FACC15]/60 text-[#FACC15]'
-                        : 'bg-[#34D399]/15 border-[#34D399]/60 text-[#34D399]'
+                      autoDjStatus?.mixStyle === 'outro'
+                        ? 'bg-[#34D399]/15 border-[#34D399]/60 text-[#34D399]'
+                        : autoDjStatus?.mixStyle === 'any'
+                        ? 'bg-[#22D3EE]/15 border-[#22D3EE]/60 text-[#22D3EE]'
+                        : 'bg-[#FACC15]/15 border-[#FACC15]/60 text-[#FACC15]'
                     }`}
                   >
-                    {autoDjStatus?.mixStyle === 'outro' ? 'Mezcla: Completa' : 'Mezcla: Coro'}
+                    {autoDjStatus?.mixStyle === 'outro'
+                      ? 'Mezcla: Cola'
+                      : autoDjStatus?.mixStyle === 'any'
+                      ? 'Mezcla: Cualq.'
+                      : 'Mezcla: Coro'}
                   </button>
                 )}
                 {autoDjStatus?.enabled && onManualCrossfadeNow && (
@@ -1558,11 +1574,18 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                         )}
                         {autoDjStatus.suggestedMixOutSec != null && (
                           <span className="px-1.5 py-0.5 rounded bg-[#22D3EE]/12 border border-[#22D3EE]/35 text-[#67E8F9] font-mono-tabular font-bold text-[10px] shrink-0">
-                            {autoDjStatus.mixStyle === 'outro' ? 'Final' : 'Coro'}{' '}
+                            {autoDjStatus.mixStyle === 'outro'
+                              ? 'Cola'
+                              : autoDjStatus.mixStyle === 'any'
+                              ? 'Cualq.'
+                              : 'Coro'}{' '}
                             {Math.floor(autoDjStatus.suggestedMixOutSec / 60)}:
                             {Math.floor(autoDjStatus.suggestedMixOutSec % 60)
                               .toString()
                               .padStart(2, '0')}
+                            {autoDjStatus.mixInSec != null
+                              ? ` · en ${autoDjStatus.mixInSec}s`
+                              : ''}
                           </span>
                         )}
                         <span
@@ -1578,12 +1601,18 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                             type="button"
                             onClick={onToggleAutoDjMixStyle}
                             className={`px-2 py-0.5 rounded border text-[10px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
-                              autoDjStatus.mixStyle !== 'outro'
-                                ? 'bg-[#FACC15]/15 border-[#FACC15]/60 text-[#FACC15]'
-                                : 'bg-[#34D399]/15 border-[#34D399]/60 text-[#34D399]'
+                              autoDjStatus.mixStyle === 'outro'
+                                ? 'bg-[#34D399]/15 border-[#34D399]/60 text-[#34D399]'
+                                : autoDjStatus.mixStyle === 'any'
+                                ? 'bg-[#22D3EE]/15 border-[#22D3EE]/60 text-[#22D3EE]'
+                                : 'bg-[#FACC15]/15 border-[#FACC15]/60 text-[#FACC15]'
                             }`}
                           >
-                            {autoDjStatus.mixStyle === 'outro' ? 'Completa' : 'Coro'}
+                            {autoDjStatus.mixStyle === 'outro'
+                              ? 'Cola'
+                              : autoDjStatus.mixStyle === 'any'
+                              ? 'Cualq.'
+                              : 'Coro'}
                           </button>
                         )}
                         {onManualCrossfadeNow && (
