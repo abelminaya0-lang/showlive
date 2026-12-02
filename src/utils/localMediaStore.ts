@@ -1,4 +1,4 @@
-import { Playlist, SamplerBank, TrackAnalysisProfile, TrackItem } from '../types/showlive';
+import { Playlist, SamplerBank, TrackItem } from '../types/showlive';
 
 const DB_NAME = 'showlive_local_db';
 const DB_VERSION = 2;
@@ -55,7 +55,7 @@ export function buildTrackAnalysisSignature(track: {
 
 export async function saveTrackAnalysisProfile(
   signature: string,
-  profile: TrackAnalysisProfile
+  profile: Record<string, unknown>
 ): Promise<void> {
   if (!signature || typeof indexedDB === 'undefined') return;
   try {
@@ -73,14 +73,14 @@ export async function saveTrackAnalysisProfile(
 
 export async function getTrackAnalysisProfile(
   signature: string
-): Promise<TrackAnalysisProfile | null> {
+): Promise<Record<string, unknown> | null> {
   if (!signature || typeof indexedDB === 'undefined') return null;
   try {
     const db = await openDb();
-    return await new Promise<TrackAnalysisProfile | null>((resolve, reject) => {
+    return await new Promise<Record<string, unknown> | null>((resolve, reject) => {
       const tx = db.transaction(ANALYSIS_STORE, 'readonly');
       const req = tx.objectStore(ANALYSIS_STORE).get(signature);
-      req.onsuccess = () => resolve((req.result as TrackAnalysisProfile) || null);
+      req.onsuccess = () => resolve((req.result as Record<string, unknown>) || null);
       req.onerror = () => reject(req.error);
     });
   } catch {

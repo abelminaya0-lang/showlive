@@ -714,8 +714,9 @@ function detectBeatGridAndTrack(
   const sub16Bass = new Float64Array(16);
   for (let idx = 0; idx < frameCount; idx++) {
     const t = (startFrame + idx) * hopSec;
-    const barPhase = ((((t - barOffsetSec) % barPeriod) + barPeriod) % barPeriod) / barPeriod;
-    const slot16 = Math.min(15, Math.floor(barPhase * 16));
+    const rawPhase = (((t - barOffsetSec) % barPeriod) + barPeriod) % barPeriod / barPeriod;
+    const centeredPhase = (rawPhase + 1 / 32) % 1;
+    const slot16 = Math.min(15, Math.floor(centeredPhase * 16));
     sub16Kick[slot16] += onsetCurve[idx];
     sub16Mid[slot16] += midOnsetCurve[idx];
     sub16High[slot16] += highOnsetCurve[idx];
@@ -769,13 +770,13 @@ function detectBeatGridAndTrack(
   ) {
     grooveProfile = 'dembow';
   } else if (
-    latin16thRatio >= 0.45 ||
-    (kickOnBeat < 0.65 && offbeatBassRatio >= 0.9)
+    latin16thRatio >= 0.48 ||
+    (kickOnBeat < 0.48 && offbeatBassRatio >= 0.92)
   ) {
     grooveProfile = 'latin-perc';
   } else if (kickOnBeat >= kickBetween * 1.65) {
     grooveProfile = 'four-on-floor';
-  } else if (latin16thRatio >= 0.36 || offbeatBassRatio > 1.05) {
+  } else if (latin16thRatio >= 0.4 || offbeatBassRatio > 1.15) {
     grooveProfile = 'latin-perc';
   }
 
@@ -1112,7 +1113,8 @@ function analyzeStructureAndVocals(
   buffer: PcmAudioLike,
   introBeatSec: number,
   barOffsetSec: number,
-  bpm: number
+  bpm: number,
+  gridConfidence = 0.75
 ): {
   frameStepSec: number;
   energyCurve: number[];
@@ -1290,39 +1292,41 @@ function analyzeStructureAndVocals(
   }
 
   const dropsSec: number[] = [];
-  let kDropCand = Math.max(0, Math.ceil((introBeatSec - barOffsetSec) / barSec));
-  let lastDropAdded = -999;
-  while (true) {
-    const tBar = barOffsetSec + kDropCand * barSec;
-    if (tBar > duration - 4) break;
-    if (tBar >= introBeatSec) {
-      const bCenter = Math.round(tBar / blockSec);
-      const win = Math.max(2, Math.min(6, Math.round(3 / blockSec)));
-      let preE = 0;
-      let preCnt = 0;
-      for (let b = Math.max(0, bCenter - win); b < bCenter; b++) {
-        preE += energyCurve[b] * 0.45 + bassCurve[b] * 0.55;
-        preCnt++;
-      }
-      let postE = 0;
-      let postBass = 0;
-      let postCnt = 0;
-      for (let b = bCenter; b < Math.min(numBlocks, bCenter + win); b++) {
-        postE += energyCurve[b];
-        postBass += bassCurve[b];
-        postCnt++;
-      }
-      if (postCnt > 0) {
-        const preAvg = preCnt > 0 ? preE / preCnt : 0;
-        const postAvg = (postE / postCnt) * 0.45 + (postBass / postCnt) * 0.55;
-        const jump = postAvg - preAvg;
-        if (postAvg >= 0.56 && jump >= 0.16 && tBar - lastDropAdded >= Math.max(6, barSec * 2)) {
-          dropsSec.push(Number(tBar.toFixed(3)));
-          lastDropAdded = tBar;
+  if (gridConfidence >= 0.22) {
+    let kDropCand = Math.max(0, Math.ceil((introBeatSec - barOffsetSec) / barSec));
+    let lastDropAdded = -999;
+    while (true) {
+      const tBar = barOffsetSec + kDropCand * barSec;
+      if (tBar > duration - 4) break;
+      if (tBar >= introBeatSec) {
+        const bCenter = Math.round(tBar / blockSec);
+        const win = Math.max(2, Math.min(6, Math.round(3 / blockSec)));
+        let preE = 0;
+        let preCnt = 0;
+        for (let b = Math.max(0, bCenter - win); b < bCenter; b++) {
+          preE += energyCurve[b] * 0.45 + bassCurve[b] * 0.55;
+          preCnt++;
+        }
+        let postE = 0;
+        let postBass = 0;
+        let postCnt = 0;
+        for (let b = bCenter; b < Math.min(numBlocks, bCenter + win); b++) {
+          postE += energyCurve[b];
+          postBass += bassCurve[b];
+          postCnt++;
+        }
+        if (postCnt > 0) {
+          const preAvg = preCnt > 0 ? preE / preCnt : 0;
+          const postAvg = (postE / postCnt) * 0.45 + (postBass / postCnt) * 0.55;
+          const jump = postAvg - preAvg;
+          if (postAvg >= 0.56 && jump >= 0.16 && tBar - lastDropAdded >= Math.max(6, barSec * 2)) {
+            dropsSec.push(Number(tBar.toFixed(3)));
+            lastDropAdded = tBar;
+          }
         }
       }
+      kDropCand++;
     }
-    kDropCand++;
   }
 
   // Chorus / Drop-In / Mix-Out calculation (compatible & improved)
@@ -1574,7 +1578,13 @@ export function analyzeAudioBufferDsp(buffer: PcmAudioLike): AudioAnalysisSummar
   const autoBeats = detectBestLoopBeats(buffer, snappedIntroSample, detectedBpm);
   const mixInCueSec = detectMixInCueSec(buffer, snappedIntroSec, barOffsetSec, detectedBpm);
   const outroSample = detectOutroStartSample(buffer, snappedIntroSample, barOffsetSec, detectedBpm);
-  const structure = analyzeStructureAndVocals(buffer, snappedIntroSec, barOffsetSec, detectedBpm);
+  const structure = analyzeStructureAndVocals(
+    buffer,
+    snappedIntroSec,
+    barOffsetSec,
+    detectedBpm,
+    gridConfidence
+  );
   const { detectedKey, keyConfidence } = detectMusicalKey(buffer);
 
   return {

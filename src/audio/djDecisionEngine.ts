@@ -292,10 +292,13 @@ function generateInCandidates(
   }
 
   // If incoming track has a strong drop/chorus explosion, consider landing directly or 1-2 bars ahead
-  const dropTargets = [
-    ...(typeof inTrack.coroDropInSec === 'number' ? [inTrack.coroDropInSec] : []),
-    ...(inTrack.dropsSec || []),
-  ];
+  const dropTargets =
+    inTrack.grooveProfile === 'free-melodic'
+      ? []
+      : [
+          ...(typeof inTrack.coroDropInSec === 'number' ? [inTrack.coroDropInSec] : []),
+          ...(inTrack.dropsSec || []),
+        ];
   for (const drop of dropTargets) {
     if (drop > introStart + barSec * 1.5 && drop < dur * 0.55) {
       const leadBars = isManual ? 1 : 2;
@@ -397,7 +400,7 @@ export function planDjTransition(options: {
   );
   const canTempoTransition =
     !beatSyncAllowed &&
-    closestRawGap <= 0.26 &&
+    closestRawGap <= 0.21 &&
     minConf >= 0.45 &&
     grooveEval.compat >= 0.52;
 
@@ -465,7 +468,8 @@ export function planDjTransition(options: {
           tech === 'echo-out' ||
           tech === 'filter-mix' ||
           tech === 'cut-mix' ||
-          tech === 'drop-mix'
+          tech === 'drop-mix' ||
+          tech === 'tempo-transition'
             ? outBass * inBass * 0.22
             : outBass * inBass * grooveEval.clashRisk;
 
@@ -475,11 +479,11 @@ export function planDjTransition(options: {
 
         // Determine if Stem vocal ducking is advantageous
         let stemDuckTarget: StemDuckTarget = 'none';
-        if (vocalCollision >= 0.14 && tech !== 'cut-mix' && tech !== 'echo-out') {
+        if (vocalCollision >= 0.14 && tech !== 'cut-mix' && tech !== 'echo-out' && tech !== 'drop-mix') {
           stemDuckTarget = outVocal >= inVocal ? 'outgoing' : 'incoming';
         }
         const effectiveVocalPenalty =
-          stemDuckTarget !== 'none' || tech === 'stem-mix' || tech === 'echo-out'
+          stemDuckTarget !== 'none' || tech === 'stem-mix' || tech === 'echo-out' || tech === 'drop-mix'
             ? vocalCollision * 0.25
             : vocalCollision * 1.25;
 
@@ -539,20 +543,20 @@ export function planDjTransition(options: {
           case 'tempo-transition':
             // Best for moderate bridges like 80->100 when continuous stretch is borderline
             techFit = canTempoTransition
-              ? 0.94 - closestRawGap * 0.35 + (grooveEval.compat >= 0.7 ? 0.08 : 0)
+              ? 1.03 - closestRawGap * 0.3 + (grooveEval.compat >= 0.7 ? 0.06 : 0)
               : -2;
             break;
           case 'echo-out':
             // Premier safe & musical pro transition when BPM differs widely, grooves clash, or vocals conflict
             techFit = !beatSyncAllowed
-              ? 0.88 + (outVocal > 0.24 ? 0.11 : 0) + grooveEval.clashRisk * 0.14
+              ? 0.88 + (outVocal > 0.24 ? 0.09 : 0) + grooveEval.clashRisk * 0.12
               : 0.66 + grooveEval.clashRisk * 0.18;
             break;
           case 'drop-mix':
             techFit =
               inC.isDropTarget
                 ? !beatSyncAllowed
-                  ? 0.92 + (inC.label === 'direct-drop' ? 0.06 : 0)
+                  ? 0.98 + (inC.label === 'direct-drop' ? 0.06 : 0)
                   : 0.84
                 : 0.56;
             break;
@@ -595,10 +599,14 @@ export function planDjTransition(options: {
             (!beatSyncAllowed && tech === 'cut-mix' && outVocal > 0.35);
           const useOutLoop = tech === 'loop-mix' || (!beatSyncAllowed && remainingOutSec < 6.5 && tech === 'tempo-transition');
 
+          const nearestTempoRatio = [rawDirectRatio, rawHalfRatio, rawDoubleRatio].reduce(
+            (best, cand) => (Math.abs(1 - cand) < Math.abs(1 - best) ? cand : best),
+            rawDirectRatio
+          );
           const startRatio = beatSyncAllowed
             ? sync.ratio
             : tech === 'tempo-transition'
-            ? Number(Math.max(0.84, Math.min(1.18, rawDirectRatio > 1.3 ? rawHalfRatio : rawDirectRatio < 0.75 ? rawDoubleRatio : rawDirectRatio)).toFixed(4))
+            ? Number(Math.max(0.79, Math.min(1.22, nearestTempoRatio)).toFixed(4))
             : 1;
 
           const reasonParts = [
