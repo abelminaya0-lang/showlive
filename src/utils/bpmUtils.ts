@@ -258,7 +258,7 @@ export function computeTempoSync(
     Math.abs(b - Math.round(b)) < 0.15 ? `${Math.round(b)}` : `${b.toFixed(1)}`;
 
   const label = !naturalCompatible
-    ? `${formatBpm(out)} → ${formatBpm(inc)} BPM (Drop Cut)`
+    ? `${formatBpm(out)} → ${formatBpm(inc)} BPM (Frase)`
     : best.mode === 'exact'
     ? `${formatBpm(inc)} BPM (Exacto)`
     : best.mode === 'double'
@@ -467,7 +467,7 @@ export function pickNextAutoDjCandidate<T extends AutoDjCandidateLike>(
     const modePenalty = sync.mode === 'double' || sync.mode === 'half' ? 0.05 : 0;
     const harmonicBonus =
       outgoingKey && item.musicalKey
-        ? evaluateHarmonicCompatibility(outgoingKey, item.musicalKey) * 0.015
+        ? evaluateHarmonicCompatibility(outgoingKey, item.musicalKey) * 0.025
         : 0;
     const orderBias = idx * 0.0015;
     const cost =

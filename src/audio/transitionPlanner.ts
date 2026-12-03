@@ -613,10 +613,12 @@ export function planDjTransition(options: {
           : effOutBpm;
         const barSec = (60 / Math.max(55, meanBpm)) * 4;
 
-        // Enforce 8, 16, or 32 musical bars on full songs (scaled safely on short clips <85s)
+        // Enforce 8, 16, or 32 bars on beatmatched full songs; keep non-beatmatched jumps tight (4 bars) to avoid drum clash
         let desiredBars = 16;
         if (outDur < 45 || inDur < 45) {
-          desiredBars = tech === 'short-blend' ? 2 : 4;
+          desiredBars = tech === 'short-blend' || !beatSyncAllowed ? 2 : 4;
+        } else if (!beatSyncAllowed) {
+          desiredBars = 4;
         } else if (outDur < 85 || inDur < 85) {
           desiredBars = tech === 'long-blend' ? 8 : 4;
         } else {
@@ -645,7 +647,7 @@ export function planDjTransition(options: {
         }
 
         if (isManual) {
-          desiredBars = outDur < 45 || inDur < 45 ? 2 : 8;
+          desiredBars = outDur < 45 || inDur < 45 ? 2 : !beatSyncAllowed ? 4 : 8;
         }
         desiredBars = Math.min(desiredBars, Math.max(2, grooveEval.maxOverlapBars));
 
@@ -811,7 +813,11 @@ export function planDjTransition(options: {
           vetoReasons.length * 0.5;
 
         if (!bestPlan || score > bestPlan.qualityScore) {
-          const useOutLoop = remainingOutSec < durationSec * 0.92 && outDur >= 40;
+          // Only trigger emergency EOF loop if outgoing track is genuinely near EOF (<3.2 bars / <7.5s)
+          const useOutLoop =
+            beatSyncAllowed &&
+            remainingOutSec < Math.min(7.5, barSec * 3.2) &&
+            outDur >= 40;
           const startRatio = beatSyncAllowed ? sync.ratio : 1;
 
           const reasonParts = [

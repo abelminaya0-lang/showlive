@@ -6,6 +6,7 @@ export interface SmartEqFrameInput {
   technique: MixTechnique;
   useEchoOut: boolean;
   beatPhaseLocked: boolean;
+  beatSyncAllowed?: boolean;
   startFromEq: ChannelEqState;
   startFromVol: number;
   startXf: number;
@@ -24,24 +25,21 @@ export interface SmartEqFrameOutput {
 /**
  * SmartEQEngine — Pure Continuous Club DJ Blend (No Automatic Filter Sweeps / Echo / Cuts):
  *
- * Mirrors the exact 4-quadrant DJ bar choreography (scales across 8 / 16 / 32 bars):
- *   Quadrant 1 (t 0.00..0.25, Bars 1–4):
- *     - Deck A holds 100% original volume, EQ & vocal clarity (ZERO early fade out).
- *     - Deck B quietly brings in synced rhythm/percussion (bass -24 dB, mid -4.5 dB, high -2.0 dB, filter 0).
- *   Quadrant 2 (t 0.25..0.50, Bars 5–8):
- *     - Deck A keeps lead vocals, melody & near-full energy (0.94..1.00).
- *     - Deck B grows rhythmic presence cleanly underneath without vocal collision.
- *   Quadrant 3 (t 0.50..0.75, Bars 9–12):
- *     - Smooth Bass Swap (Deck B bass -12 -> 0 dB while Deck A bass 0 -> -24 dB).
- *     - Deck A keeps vocal phrasing intelligible until end of chorus/phrase.
- *   Quadrant 4 (t 0.75..1.00, Bars 13–16):
- *     - Deck B assumes full 0 dB EQ & protagonist melody/vocal at Beat-1.
- *     - Deck A withdraws progressively via EQ + volume without any filter sweep or silence gap.
+ * Beatmatched Mode (`beatSyncAllowed = true`, 8 / 16 / 32 bars):
+ *   Quadrant 1 (t 0.00..0.25, Bars 1–4):  Deck A 100% full; Deck B subtle rhythm (-24dB bass).
+ *   Quadrant 2 (t 0.25..0.50, Bars 5–8):  Deck A holds lead voice/melody; Deck B grows rhythm.
+ *   Quadrant 3 (t 0.50..0.75, Bars 9–12): Smooth Bass Swap (-12 -> 0 dB vs 0 -> -24 dB).
+ *   Quadrant 4 (t 0.75..1.00, Bars 13–16): Deck B protagonist 0 dB EQ; Deck A smooth exit.
+ *
+ * Phrase-Handover Mode (`beatSyncAllowed = false`, >11% BPM jump or free-melodic, 2–4 bars):
+ *   Avoids overlapping opposing drum beats for 20s by introducing B's melodic/high bed cleanly
+ *   under A, executing a tight Beat-1 bass & groove swap at t=0.38..0.64, and exiting A smoothly.
  */
 export function computeSixPhaseEqFrame(input: SmartEqFrameInput): SmartEqFrameOutput {
   const {
     t: rawT,
     technique,
+    beatSyncAllowed = true,
     startFromEq,
     startFromVol,
     startXf,
@@ -50,6 +48,93 @@ export function computeSixPhaseEqFrame(input: SmartEqFrameInput): SmartEqFrameOu
 
   const t = Math.max(0, Math.min(1, rawT));
   const outBaseVol = Math.max(0.9, Math.min(1.1, startFromVol || 1.0));
+
+  if (!beatSyncAllowed) {
+    // Tight musical cross-genre phrase handover (no 20s un-synced drum clash, zero FX)
+    let xfNorm: number;
+    if (t <= 0.38) {
+      const p = t / 0.38;
+      xfNorm = 0.26 * (p * p * (3 - 2 * p));
+    } else if (t <= 0.64) {
+      const p = (t - 0.38) / 0.26;
+      xfNorm = 0.26 + 0.44 * p;
+    } else {
+      const p = (t - 0.64) / 0.36;
+      xfNorm = 0.7 + 0.3 * (p * p * (3 - 2 * p));
+    }
+    const crossfader = Number((startXf + (targetSide - startXf) * xfNorm).toFixed(3));
+    const xfPos = (Math.max(-1, Math.min(1, crossfader)) + 1) * 0.5;
+    const xfGainDeckA = Math.cos(xfPos * 0.5 * Math.PI);
+    const xfGainDeckB = Math.cos((1 - xfPos) * 0.5 * Math.PI);
+    const xfGainOut = targetSide > 0 ? xfGainDeckA : xfGainDeckB;
+    const xfGainIn = targetSide > 0 ? xfGainDeckB : xfGainDeckA;
+
+    let desiredEffOut: number;
+    let desiredEffIn: number;
+    let outLow = startFromEq.low;
+    let outMid = startFromEq.mid;
+    let outHigh = startFromEq.high;
+    let inLow = -24;
+    let inMid = -8.5;
+    let inHigh = -3.0;
+    let phase: AutoDjPhase = 'blending';
+    let stageNumber: 1 | 2 | 3 | 4 | 5 | 6 = 2;
+
+    if (t <= 0.38) {
+      const p = t / 0.38;
+      desiredEffOut = outBaseVol;
+      desiredEffIn = 0.42 * (0.5 * (1 - Math.cos(Math.PI * p)));
+      inLow = -24;
+      inMid = Number((-8.5 + 3.5 * p).toFixed(1));
+      inHigh = Number((-3.0 + 1.5 * p).toFixed(1));
+    } else if (t <= 0.64) {
+      const p = (t - 0.38) / 0.26;
+      const smooth = p * p * (3 - 2 * p);
+      stageNumber = 4;
+      phase = 'bass-swap';
+      desiredEffOut = outBaseVol * (1.0 - 0.38 * smooth);
+      desiredEffIn = 0.42 + 0.58 * smooth;
+      outLow = Number((startFromEq.low + (-24 - startFromEq.low) * smooth).toFixed(1));
+      outMid = Number((startFromEq.mid - 4.5 * smooth).toFixed(1));
+      outHigh = Number((startFromEq.high - 2.0 * smooth).toFixed(1));
+      inLow = Number((-24 + 24 * smooth).toFixed(1));
+      inMid = Number((-5.0 + 5.0 * smooth).toFixed(1));
+      inHigh = Number((-1.5 + 1.5 * smooth).toFixed(1));
+    } else {
+      const p = (t - 0.64) / 0.36;
+      const cosExit = 0.5 * (1 + Math.cos(Math.PI * p));
+      stageNumber = t < 0.85 ? 5 : 6;
+      phase = 'gliding';
+      desiredEffOut = outBaseVol * 0.62 * cosExit;
+      desiredEffIn = 1.0;
+      outLow = -24;
+      outMid = Number((startFromEq.mid - 4.5 - 9.5 * p).toFixed(1));
+      outHigh = Number((startFromEq.high - 2.0 - 6.0 * p).toFixed(1));
+      inLow = 0;
+      inMid = 0;
+      inHigh = 0;
+    }
+
+    const fromVol =
+      t >= 0.995 || desiredEffOut <= 0.002
+        ? 0
+        : Number(Math.max(0, Math.min(1.2, desiredEffOut / Math.max(0.18, xfGainOut))).toFixed(3));
+    const toVol =
+      t <= 0.002
+        ? 0
+        : Number(Math.max(0, Math.min(1.2, desiredEffIn / Math.max(0.18, xfGainIn))).toFixed(3));
+    const overlapEnergy = Math.min(fromVol * xfGainOut, toVol * xfGainIn);
+    const correlatedSumTrim = Number(Math.max(0.92, 1 - Math.max(0, overlapEnergy - 0.25) * 0.12).toFixed(3));
+
+    return {
+      crossfader,
+      fromEq: { high: outHigh, mid: outMid, low: outLow, filter: startFromEq.filter, volume: fromVol },
+      toEq: { high: inHigh, mid: inMid, low: inLow, filter: 0, volume: toVol },
+      phase,
+      stageNumber,
+      correlatedSumTrim,
+    };
+  }
 
   // Crossfader curve engineered so Deck A stays full-power during Bars 1–4 (-1 -> -0.40),
   // shares center through Bars 5–12 (-0.40 -> +0.36), and hands cleanly to Deck B (+0.36 -> +1.0).

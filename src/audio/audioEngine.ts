@@ -735,9 +735,17 @@ class ShowLiveAudioEngine {
 
   public setDeckPlaybackRate(deckId: DeckId, rate: number, preservePitch = true) {
     const graph = this.decks[deckId];
+    const clamped = Math.max(0.75, Math.min(1.35, Number.isFinite(rate) ? rate : 1));
+    const loop = this.deckLoops[deckId];
+    if (loop && this.ctx) {
+      try {
+        loop.source.playbackRate.setTargetAtTime(clamped, this.ctx.currentTime, 0.02);
+      } catch {
+        // Ignore stopped loop
+      }
+    }
     const el = graph?.mediaEl;
     if (!el) return;
-    const clamped = Math.max(0.75, Math.min(1.35, Number.isFinite(rate) ? rate : 1));
     try {
       (el as any).preservesPitch = preservePitch;
       (el as any).mozPreservesPitch = preservePitch;
@@ -966,7 +974,8 @@ class ShowLiveAudioEngine {
     url: string,
     overrideBpm?: number,
     beats: 1 | 2 | 4 | 8 = 4,
-    overrideStartSec?: number
+    overrideStartSec?: number,
+    initialRate = 1
   ): Promise<{
     startSec: number;
     endSec: number;
@@ -1016,6 +1025,8 @@ class ShowLiveAudioEngine {
     src.loop = true;
     src.loopStart = 0;
     src.loopEnd = loopBuf.duration;
+    const safeRate = Math.max(0.75, Math.min(1.35, Number.isFinite(initialRate) ? initialRate : 1));
+    src.playbackRate.value = safeRate;
     src.connect(graph.pitchShifter.input);
 
     const startedCtxTime = ctx.currentTime;

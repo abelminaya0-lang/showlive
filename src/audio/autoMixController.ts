@@ -161,6 +161,7 @@ export function stepAutoMixFrame(
     technique: state.activeTechnique,
     useEchoOut: plan.useEchoOut,
     beatPhaseLocked,
+    beatSyncAllowed: plan.beatSyncAllowed,
     startFromEq: ctx.startFromEq,
     startFromVol: ctx.startFromVol,
     startXf: ctx.startXf,
@@ -200,10 +201,10 @@ export function stepAutoMixFrame(
     // then open full B dry vocals right on Beat-1 of the vocal handover (t = 0.68..0.76)!
     const restoreCurve = t < 0.68 ? 0 : Math.min(1, (t - 0.68) / 0.08);
     stemInWeights = {
-      dry: Number((0.08 + 0.92 * restoreCurve).toFixed(3)),
-      instrumental: Number((0.78 * (1 - restoreCurve)).toFixed(3)),
+      dry: Number((0.12 + 0.88 * restoreCurve).toFixed(3)),
+      instrumental: Number((0.8 * (1 - restoreCurve)).toFixed(3)),
       vocals: 0,
-      drumsBass: Number((0.42 * (1 - restoreCurve)).toFixed(3)),
+      drumsBass: Number((0.4 * (1 - restoreCurve)).toFixed(3)),
     };
   }
 

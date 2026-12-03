@@ -33,6 +33,7 @@ export interface PhaseSyncInput {
   prevIntegral: number;
   prevTrim: number;
   isPreSync: boolean;
+  syncBarPhase?: boolean; // align 4-beat downbeat bar phase instead of 1-beat tick only
   elapsedMs: number;
 }
 
@@ -176,10 +177,10 @@ export function evaluateTempoCompatibility(options: {
       beatSyncAllowed: false,
       tempoTransitionAllowed: canTempoBridge,
       stretchQuality: 0.98,
-      recommendedMaxBars: canTempoBridge ? 4 : 2,
+      recommendedMaxBars: 4,
       reason: canTempoBridge
-        ? `Salto de tempo (>10%): puente gradual controlado`
-        : `Diferencia >10% (${Math.round(outgoingBpm)}→${Math.round(incomingBpm)} BPM): transición estratégica FX/Echo/Drop a tempo natural`,
+        ? `Salto de tempo (>10%): transición limpia por frase musical`
+        : `Diferencia >10% (${Math.round(outgoingBpm)}→${Math.round(incomingBpm)} BPM): transición limpia de frase sin choques rítmicos`,
     };
   }
 
@@ -253,12 +254,23 @@ export function stepPhaseSync(input: PhaseSyncInput): PhaseSyncOutput {
   const beatA = 60 / Math.max(55, input.fromBpm);
   const beatB = (60 / Math.max(55, input.toBpm)) * input.gridMult;
 
-  const pFrom = ((((input.fromTimeSec - input.fromBarOffSec) / beatA) % 1) + 1) % 1;
-  const pTo = ((((input.toTimeSec - input.toBarOffSec) / beatB) % 1) + 1) % 1;
-
-  let errBeats = pFrom - pTo;
-  if (errBeats > 0.5) errBeats -= 1;
-  if (errBeats < -0.5) errBeats += 1;
+  let errBeats: number;
+  if (input.syncBarPhase) {
+    const barA = beatA * 4;
+    const barB = beatB * 4;
+    const pBarFrom = ((((input.fromTimeSec - input.fromBarOffSec) / barA) % 1) + 1) % 1;
+    const pBarTo = ((((input.toTimeSec - input.toBarOffSec) / barB) % 1) + 1) % 1;
+    let barErr = pBarFrom - pBarTo;
+    if (barErr > 0.5) barErr -= 1;
+    if (barErr < -0.5) barErr += 1;
+    errBeats = barErr * 4;
+  } else {
+    const pFrom = ((((input.fromTimeSec - input.fromBarOffSec) / beatA) % 1) + 1) % 1;
+    const pTo = ((((input.toTimeSec - input.toBarOffSec) / beatB) % 1) + 1) % 1;
+    errBeats = pFrom - pTo;
+    if (errBeats > 0.5) errBeats -= 1;
+    if (errBeats < -0.5) errBeats += 1;
+  }
 
   const phaseErrMs = Math.abs(errBeats) * beatA * 1000;
 
@@ -267,11 +279,11 @@ export function stepPhaseSync(input: PhaseSyncInput): PhaseSyncOutput {
 
   if (input.isPreSync) {
     if (input.elapsedMs < 180) {
-      nextTrim = Math.max(0.88, Math.min(1.12, 1 + errBeats * 0.74));
+      nextTrim = Math.max(0.84, Math.min(1.18, 1 + errBeats * 0.72));
     } else {
-      nextIntegral = Math.max(-0.25, Math.min(0.25, nextIntegral + errBeats * input.dtSec));
-      const desired = Math.max(0.94, Math.min(1.06, 1 + errBeats * 0.56 + nextIntegral * 0.24));
-      nextTrim = nextTrim * 0.65 + desired * 0.35;
+      nextIntegral = Math.max(-0.28, Math.min(0.28, nextIntegral + errBeats * input.dtSec));
+      const desired = Math.max(0.88, Math.min(1.12, 1 + errBeats * 0.66 + nextIntegral * 0.24));
+      nextTrim = nextTrim * 0.55 + desired * 0.45;
     }
   } else {
     nextIntegral = Math.max(-0.26, Math.min(0.26, nextIntegral + errBeats * input.dtSec));
