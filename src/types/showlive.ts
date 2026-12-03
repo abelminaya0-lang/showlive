@@ -1,3 +1,5 @@
+import type { MusicalPhrase } from '../audio/types';
+
 export type DeckId = 'A' | 'B';
 export type DeckSource = 'local' | 'youtube';
 export type StemMode = 'full' | 'instrumental' | 'vocals' | 'drums_bass';
@@ -59,10 +61,17 @@ export interface TrackItem {
   segmentBpms?: Array<{ timeSec: number; bpm: number; clarity: number }>;
   grooveProfile?: 'four-on-floor' | 'dembow' | 'latin-perc' | 'halftime-urban' | 'free-melodic';
   normGainDb?: number;
+  integratedLufs?: number;
+  truePeakDb?: number;
+  camelotCode?: string;
+  structureConfidence?: number;
+  hasVocalIntro?: boolean;
   frameStepSec?: number;
   energyCurve?: number[];
   bassCurve?: number[];
   vocalCurve?: number[];
+  percussionCurve?: number[];
+  phrases?: MusicalPhrase[];
   breaksSec?: number[];
   dropsSec?: number[];
   demoPreset?: {

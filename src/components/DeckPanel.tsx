@@ -19,6 +19,7 @@ import { getOrCreateDemoTrackUrl } from '../audio/demoTracks';
 import { recoverPlayableObjectUrl } from '../audio/universalAudio';
 import { DeckId, DeckSource, DeckState, StemMode } from '../types/showlive';
 import type { GrooveProfile } from '../audio/dspAnalyzer';
+import type { MusicalPhrase } from '../audio/types';
 import {
   CHROMATIC_NOTES,
   formatKeyIntl,
@@ -69,10 +70,17 @@ interface DeckPanelProps {
     segmentBpms?: Array<{ timeSec: number; bpm: number; clarity: number }>;
     grooveProfile?: GrooveProfile;
     normGainDb?: number;
+    integratedLufs?: number;
+    truePeakDb?: number;
+    camelotCode?: string;
+    structureConfidence?: number;
+    hasVocalIntro?: boolean;
     frameStepSec?: number;
     energyCurve?: number[];
     bassCurve?: number[];
     vocalCurve?: number[];
+    percussionCurve?: number[];
+    phrases?: MusicalPhrase[];
     breaksSec?: number[];
     dropsSec?: number[];
   }) => void;
@@ -396,7 +404,13 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
     setIntroLoopWindow(null);
     if (resolvedUrl && deck.source === 'local' && deck.track) {
       const trackId = deck.track.id;
-      audioEngine.analyzeAudioUrl(resolvedUrl).then((res) => {
+      const trackMeta = {
+        id: deck.track.id,
+        name: deck.track.name,
+        durationSec: deck.track.durationSec,
+        hintBpm: deck.track.bpm ?? null,
+      };
+      audioEngine.analyzeAudioUrl(resolvedUrl, trackMeta).then((res) => {
         if (cancelled || !res) return;
         audioEngine.setDeckLoudnessNormDb(deck.id, res.normGainDb);
         if (res.detectedBpm) {
@@ -414,18 +428,25 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
           coroDropInSec: res.coroDropInSec,
           mixInCueSec: res.mixInCueSec,
           detectedKey: res.detectedKey,
+          camelotCode: res.camelotCode,
           bpmConfidence: res.bpmConfidence,
           gridConfidence: res.gridConfidence,
           keyConfidence: res.keyConfidence,
+          structureConfidence: res.structureConfidence,
+          hasVocalIntro: res.hasVocalIntro,
           isVariableTempo: res.isVariableTempo,
           bpmRange: res.bpmRange,
           segmentBpms: res.segmentBpms,
           grooveProfile: res.grooveProfile,
           normGainDb: res.normGainDb,
+          integratedLufs: res.integratedLufs,
+          truePeakDb: res.truePeakDb,
           frameStepSec: res.frameStepSec,
           energyCurve: res.energyCurve,
           bassCurve: res.bassCurve,
           vocalCurve: res.vocalCurve,
+          percussionCurve: res.percussionCurve,
+          phrases: res.phrases,
           breaksSec: res.breaksSec,
           dropsSec: res.dropsSec,
         });

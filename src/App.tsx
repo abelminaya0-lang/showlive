@@ -67,6 +67,9 @@ import {
   getInterpolatedBpmAt,
   planDjTransition,
 } from './audio/djDecisionEngine';
+import { AutoMixController } from './audio/autoMixController';
+import { QueueManager } from './audio/queueManager';
+import { TransitionPlanner } from './audio/transitionPlanner';
 
 const loadDeckPanel = () => import('./components/DeckPanel');
 const loadDualWaveformStrip = () => import('./components/DualWaveformStrip');
@@ -912,17 +915,24 @@ export default function App() {
       (!readyTrack.bpm ||
         readyTrack.barOffsetSec === undefined ||
         readyTrack.vocalCurve === undefined ||
-        readyTrack.normGainDb === undefined)
+        readyTrack.normGainDb === undefined ||
+        readyTrack.phrases === undefined)
     ) {
-      const analysis = await audioEngine.analyzeAudioUrl(mediaUrl);
+      const analysis = await audioEngine.analyzeAudioUrl(mediaUrl, {
+        id: readyTrack.id,
+        name: readyTrack.name,
+        durationSec: readyTrack.durationSec,
+        hintBpm: readyTrack.bpm ?? null,
+      });
       if (analysis) {
-        const explicitBpm = hasExplicitBpmTag(readyTrack.name)
-          ? extractBpmFromTrackName(readyTrack.name)
-          : null;
         readyTrack = {
           ...readyTrack,
-          bpm: explicitBpm || analysis.detectedBpm || readyTrack.bpm,
+          bpm:
+            readyTrack.sourceType === 'demo'
+              ? readyTrack.bpm || analysis.detectedBpm
+              : analysis.detectedBpm || readyTrack.bpm,
           musicalKey: readyTrack.musicalKey || analysis.detectedKey,
+          camelotCode: analysis.camelotCode,
           introStartSec: readyTrack.introStartSec ?? analysis.introStartSec,
           outroStartSec: readyTrack.outroStartSec ?? analysis.outroStartSec,
           beatOffsetSec: readyTrack.beatOffsetSec ?? analysis.beatOffsetSec,
@@ -934,15 +944,21 @@ export default function App() {
           bpmConfidence: analysis.bpmConfidence,
           gridConfidence: analysis.gridConfidence,
           keyConfidence: analysis.keyConfidence,
+          structureConfidence: analysis.structureConfidence,
+          hasVocalIntro: analysis.hasVocalIntro,
           isVariableTempo: analysis.isVariableTempo,
           bpmRange: analysis.bpmRange,
           segmentBpms: analysis.segmentBpms,
           grooveProfile: analysis.grooveProfile,
           normGainDb: analysis.normGainDb,
+          integratedLufs: analysis.integratedLufs,
+          truePeakDb: analysis.truePeakDb,
           frameStepSec: analysis.frameStepSec,
           energyCurve: analysis.energyCurve,
           bassCurve: analysis.bassCurve,
           vocalCurve: analysis.vocalCurve,
+          percussionCurve: analysis.percussionCurve,
+          phrases: analysis.phrases,
           breaksSec: analysis.breaksSec,
           dropsSec: analysis.dropsSec,
         };
@@ -1329,61 +1345,11 @@ export default function App() {
         playedNames?: Set<string>;
       }
     ) => {
-      const qIds = autoDjQueueIdsRef.current;
-      if (qIds.length > 0 && autoDjSourceRef.current.sourceType !== 'drive') {
-        const byId = new Map(pool.map((p) => [p.id, p]));
-        const queuedPool = qIds
-          .map((id) => byId.get(id))
-          .filter((p): p is AutoDjPoolEntry => Boolean(p));
-        if (queuedPool.length > 0) {
-          const normCurrent = normalizeTrackNameKey(opts.currentName);
-          const normExclude = normalizeTrackNameKey(opts.excludeName);
-          const isNameBlocked = (name: string, includePlayed: boolean) => {
-            const key = normalizeTrackNameKey(name);
-            if (!key) return false;
-            if (normCurrent && key === normCurrent) return true;
-            if (normExclude && key === normExclude) return true;
-            if (includePlayed && opts.playedNames && opts.playedNames.has(key)) return true;
-            return false;
-          };
-          const fresh = queuedPool.filter(
-            (p) =>
-              p.id !== opts.currentId &&
-              p.id !== opts.excludeId &&
-              !opts.playedIds.has(p.id) &&
-              !isNameBlocked(p.name, true)
-          );
-          const resetCycle = fresh.length === 0;
-          let candidates = fresh;
-          if (resetCycle) {
-            candidates = queuedPool.filter(
-              (p) =>
-                p.id !== opts.currentId &&
-                p.id !== opts.excludeId &&
-                !isNameBlocked(p.name, false)
-            );
-            if (candidates.length === 0 && normCurrent) {
-              candidates = queuedPool.filter(
-                (p) => p.id !== opts.currentId && normalizeTrackNameKey(p.name) !== normCurrent
-              );
-            }
-            if (candidates.length === 0) {
-              candidates = queuedPool.filter(
-                (p) => p.id !== opts.currentId && p.id !== opts.excludeId
-              );
-            }
-          }
-          const chosen = candidates[0] ?? queuedPool[0];
-          if (chosen) {
-            return {
-              item: chosen,
-              sync: computeTempoSync(opts.outgoingBpm, chosen.bpm ?? null),
-              resetCycle,
-            };
-          }
-        }
-      }
-      return pickNextAutoDjCandidate(pool, opts);
+      return QueueManager.pickNext(pool, {
+        ...opts,
+        orderedQueueIds: autoDjQueueIdsRef.current,
+        isDriveSession: autoDjSourceRef.current.sourceType === 'drive',
+      });
     },
     []
   );
@@ -1391,37 +1357,23 @@ export default function App() {
   const computeTrackMixOutSec = useCallback(
     (track: TrackItem | null | undefined, duration: number, style: AutoDjMixStyle): number => {
       if (!duration || duration <= 5) return Math.max(2, (duration || 8) * 0.65);
-      // Guarantee generous mixing window before trailing silence/exit tail so BPM lock + gradual volume fade finish cleanly
-      const minTailSec = duration < 45 ? Math.max(5.0, duration * 0.25) : 12.5;
-      const minOutSec = Math.max(4, duration * 0.48);
-      const maxOutSec = Math.max(minOutSec + 1, duration - minTailSec);
+      const durationMode = TransitionPlanner.resolveDurationModeFromMixStyle(style);
+      const windowSpec = TransitionPlanner.computePlaytimeWindow(track, duration, durationMode);
 
       let rawTarget: number | null = null;
       if (style === 'any') {
-        const minAnySec = Math.max(6, Math.min(18, duration * 0.24));
-        const anyAnchor = Math.max(minAnySec, Math.min(maxOutSec, duration * 0.36));
-        const bpmAny = track?.bpm;
-        if (bpmAny && bpmAny > 40) {
-          const barSec = (60 / bpmAny) * 4;
-          const barOff = track?.barOffsetSec ?? track?.beatOffsetSec ?? track?.introStartSec ?? 0;
-          const k = Math.round((anyAnchor - barOff) / barSec);
-          const snapped = barOff + k * barSec;
-          if (snapped >= minAnySec && snapped <= maxOutSec) {
-            return Number(snapped.toFixed(3));
-          }
-        }
-        return Number(anyAnchor.toFixed(3));
+        rawTarget = windowSpec.targetOutSec;
       } else if (style === 'coro') {
         const lyricChorus = extractChorusFromLyrics(track?.lyrics);
         const lyricTarget =
           lyricChorus.lastChorusEndSec ??
           (lyricChorus.lastChorusSec !== null ? lyricChorus.lastChorusSec + 10 : null);
-        if (lyricTarget !== null && lyricTarget >= minOutSec && lyricTarget <= maxOutSec) {
+        if (lyricTarget !== null && lyricTarget >= windowSpec.minOutSec && lyricTarget <= windowSpec.maxOutSec) {
           rawTarget = lyricTarget;
         } else if (
           track?.coroMixOutSec !== undefined &&
-          track.coroMixOutSec >= minOutSec &&
-          track.coroMixOutSec <= maxOutSec
+          track.coroMixOutSec >= windowSpec.minOutSec &&
+          track.coroMixOutSec <= windowSpec.maxOutSec
         ) {
           rawTarget = track.coroMixOutSec;
         }
@@ -1430,27 +1382,23 @@ export default function App() {
       if (
         rawTarget === null &&
         track?.outroStartSec !== undefined &&
-        track.outroStartSec >= Math.max(4, duration * 0.56) &&
-        track.outroStartSec <= maxOutSec
+        track.outroStartSec >= windowSpec.minOutSec &&
+        track.outroStartSec <= windowSpec.maxOutSec
       ) {
         rawTarget = track.outroStartSec;
       }
 
       if (rawTarget === null) {
-        rawTarget = Math.max(
-          minOutSec,
-          Math.min(maxOutSec, duration - Math.min(16, Math.max(6, duration * 0.26)))
-        );
+        rawTarget = windowSpec.targetOutSec;
       }
 
-      // Snap cleanly to Beat 1 of the nearest 4-beat compás if beatgrid metadata exists
       const bpm = track?.bpm;
       if (bpm && bpm > 40) {
         const barSec = (60 / bpm) * 4;
         const barOff = track?.barOffsetSec ?? track?.beatOffsetSec ?? track?.introStartSec ?? 0;
         const k = Math.round((rawTarget - barOff) / barSec);
         const snapped = barOff + k * barSec;
-        if (snapped >= minOutSec && snapped <= maxOutSec) {
+        if (snapped >= windowSpec.minOutSec && snapped <= windowSpec.maxOutSec) {
           return Number(snapped.toFixed(3));
         }
       }
@@ -1472,21 +1420,25 @@ export default function App() {
             ready.outroStartSec === undefined ||
             ready.barOffsetSec === undefined ||
             ready.coroMixOutSec === undefined ||
-            ready.mixInCueSec === undefined)
+            ready.mixInCueSec === undefined ||
+            ready.phrases === undefined)
         ) {
-          const analysis = await audioEngine.analyzeAudioUrl(mediaUrl);
+          const analysis = await audioEngine.analyzeAudioUrl(mediaUrl, {
+            id: ready.id,
+            name: ready.name,
+            durationSec: ready.durationSec,
+            hintBpm: ready.bpm ?? null,
+          });
           if (analysis) {
-            const explicitNameBpm = hasExplicitBpmTag(ready.name)
-              ? extractBpmFromTrackName(ready.name) ?? ready.bpm
-              : null;
             const calibratedBpm =
               ready.sourceType === 'demo'
                 ? ready.bpm || analysis.detectedBpm
-                : explicitNameBpm || analysis.detectedBpm || ready.bpm;
+                : analysis.detectedBpm || ready.bpm;
             const enriched: TrackItem = {
               ...ready,
               bpm: calibratedBpm,
               musicalKey: ready.musicalKey || analysis.detectedKey,
+              camelotCode: analysis.camelotCode,
               introStartSec: ready.introStartSec ?? analysis.introStartSec,
               outroStartSec: ready.outroStartSec ?? analysis.outroStartSec,
               beatOffsetSec: ready.beatOffsetSec ?? analysis.beatOffsetSec,
@@ -1498,15 +1450,21 @@ export default function App() {
               bpmConfidence: analysis.bpmConfidence,
               gridConfidence: analysis.gridConfidence,
               keyConfidence: analysis.keyConfidence,
+              structureConfidence: analysis.structureConfidence,
+              hasVocalIntro: analysis.hasVocalIntro,
               isVariableTempo: analysis.isVariableTempo,
               bpmRange: analysis.bpmRange,
               segmentBpms: analysis.segmentBpms,
               grooveProfile: analysis.grooveProfile,
               normGainDb: analysis.normGainDb,
+              integratedLufs: analysis.integratedLufs,
+              truePeakDb: analysis.truePeakDb,
               frameStepSec: analysis.frameStepSec,
               energyCurve: analysis.energyCurve,
               bassCurve: analysis.bassCurve,
               vocalCurve: analysis.vocalCurve,
+              percussionCurve: analysis.percussionCurve,
+              phrases: analysis.phrases,
               breaksSec: analysis.breaksSec,
               dropsSec: analysis.dropsSec,
             };
@@ -1532,9 +1490,14 @@ export default function App() {
           ? extractBpmFromTrackName(entry.driveFile.name)
           : null;
         const cachedMeta = getCachedDriveTrackAnalysis(entry.driveFile.id);
-        const analysis = await audioEngine.analyzeAudioUrl(objectUrl);
+        const analysis = await audioEngine.analyzeAudioUrl(objectUrl, {
+          id: `drive-${entry.driveFile.id}`,
+          name: entry.driveFile.name,
+          durationSec,
+          hintBpm: parsedBpm ?? cachedMeta?.bpm ?? null,
+        });
         const calibratedBpm =
-          parsedBpm ?? analysis?.detectedBpm ?? cachedMeta?.bpm ?? undefined;
+          analysis?.detectedBpm ?? parsedBpm ?? cachedMeta?.bpm ?? undefined;
         if (analysis) {
           setCachedDriveTrackAnalysis(entry.driveFile.id, {
             bpm: calibratedBpm ?? analysis.detectedBpm,
@@ -1554,6 +1517,7 @@ export default function App() {
           name: entry.driveFile.name,
           bpm: calibratedBpm,
           musicalKey: cachedMeta?.musicalKey ?? analysis?.detectedKey,
+          camelotCode: analysis?.camelotCode,
           durationSec,
           sourceType: 'file',
           audioUrl: isVideo ? undefined : objectUrl,
@@ -1572,15 +1536,21 @@ export default function App() {
           bpmConfidence: analysis?.bpmConfidence,
           gridConfidence: analysis?.gridConfidence,
           keyConfidence: analysis?.keyConfidence,
+          structureConfidence: analysis?.structureConfidence,
+          hasVocalIntro: analysis?.hasVocalIntro,
           isVariableTempo: analysis?.isVariableTempo,
           bpmRange: analysis?.bpmRange,
           segmentBpms: analysis?.segmentBpms,
           grooveProfile: analysis?.grooveProfile,
           normGainDb: analysis?.normGainDb,
+          integratedLufs: analysis?.integratedLufs,
+          truePeakDb: analysis?.truePeakDb,
           frameStepSec: analysis?.frameStepSec,
           energyCurve: analysis?.energyCurve,
           bassCurve: analysis?.bassCurve,
           vocalCurve: analysis?.vocalCurve,
+          percussionCurve: analysis?.percussionCurve,
+          phrases: analysis?.phrases,
           breaksSec: analysis?.breaksSec,
           dropsSec: analysis?.dropsSec,
         };
@@ -1882,31 +1852,35 @@ export default function App() {
         coroDropInSec: number;
         mixInCueSec: number;
         detectedKey?: string;
+        camelotCode?: string;
         bpmConfidence?: number;
         gridConfidence?: number;
         keyConfidence?: number;
+        structureConfidence?: number;
+        hasVocalIntro?: boolean;
         isVariableTempo?: boolean;
         bpmRange?: [number, number];
         segmentBpms?: Array<{ timeSec: number; bpm: number; clarity: number }>;
         grooveProfile?: TrackItem['grooveProfile'];
         normGainDb?: number;
+        integratedLufs?: number;
+        truePeakDb?: number;
         frameStepSec?: number;
         energyCurve?: number[];
         bassCurve?: number[];
         vocalCurve?: number[];
+        percussionCurve?: number[];
+        phrases?: TrackItem['phrases'];
         breaksSec?: number[];
         dropsSec?: number[];
       }
     ) => {
       setDeck(deckId, (prev) => {
         if (!prev.track || prev.track.id !== analysis.trackId) return prev;
-        const explicitBpm = hasExplicitBpmTag(prev.track.name)
-          ? extractBpmFromTrackName(prev.track.name)
-          : null;
         const nextBpm =
           prev.track.sourceType === 'demo'
             ? prev.track.bpm || analysis.detectedBpm
-            : explicitBpm || analysis.detectedBpm || prev.track.bpm;
+            : analysis.detectedBpm || prev.track.bpm;
         const rate = prev.playbackRate ?? 1;
         return {
           ...prev,
@@ -1918,6 +1892,7 @@ export default function App() {
             ...prev.track,
             bpm: nextBpm,
             musicalKey: prev.track.musicalKey || analysis.detectedKey,
+            camelotCode: analysis.camelotCode ?? prev.track.camelotCode,
             introStartSec: prev.track.introStartSec ?? analysis.introStartSec,
             outroStartSec: prev.track.outroStartSec ?? analysis.outroStartSec,
             beatOffsetSec: prev.track.beatOffsetSec ?? analysis.beatOffsetSec,
@@ -1929,15 +1904,21 @@ export default function App() {
             bpmConfidence: analysis.bpmConfidence ?? prev.track.bpmConfidence,
             gridConfidence: analysis.gridConfidence ?? prev.track.gridConfidence,
             keyConfidence: analysis.keyConfidence ?? prev.track.keyConfidence,
+            structureConfidence: analysis.structureConfidence ?? prev.track.structureConfidence,
+            hasVocalIntro: analysis.hasVocalIntro ?? prev.track.hasVocalIntro,
             isVariableTempo: analysis.isVariableTempo ?? prev.track.isVariableTempo,
             bpmRange: analysis.bpmRange ?? prev.track.bpmRange,
             segmentBpms: analysis.segmentBpms ?? prev.track.segmentBpms,
             grooveProfile: analysis.grooveProfile ?? prev.track.grooveProfile,
             normGainDb: analysis.normGainDb ?? prev.track.normGainDb,
+            integratedLufs: analysis.integratedLufs ?? prev.track.integratedLufs,
+            truePeakDb: analysis.truePeakDb ?? prev.track.truePeakDb,
             frameStepSec: analysis.frameStepSec ?? prev.track.frameStepSec,
             energyCurve: analysis.energyCurve ?? prev.track.energyCurve,
             bassCurve: analysis.bassCurve ?? prev.track.bassCurve,
             vocalCurve: analysis.vocalCurve ?? prev.track.vocalCurve,
+            percussionCurve: analysis.percussionCurve ?? prev.track.percussionCurve,
+            phrases: analysis.phrases ?? prev.track.phrases,
             breaksSec: analysis.breaksSec ?? prev.track.breaksSec,
             dropsSec: analysis.dropsSec ?? prev.track.dropsSec,
           },
@@ -1946,17 +1927,15 @@ export default function App() {
       setTracks((prev) =>
         prev.map((t) => {
           if (t.id !== analysis.trackId) return t;
-          const explicitBpm = hasExplicitBpmTag(t.name)
-            ? extractBpmFromTrackName(t.name)
-            : null;
           const nextBpm =
             t.sourceType === 'demo'
               ? t.bpm || analysis.detectedBpm
-              : explicitBpm || analysis.detectedBpm || t.bpm;
+              : analysis.detectedBpm || t.bpm;
           return {
             ...t,
             bpm: nextBpm,
             musicalKey: t.musicalKey || analysis.detectedKey,
+            camelotCode: analysis.camelotCode ?? t.camelotCode,
             introStartSec: t.introStartSec ?? analysis.introStartSec,
             outroStartSec: t.outroStartSec ?? analysis.outroStartSec,
             beatOffsetSec: t.beatOffsetSec ?? analysis.beatOffsetSec,
@@ -1968,33 +1947,29 @@ export default function App() {
             bpmConfidence: analysis.bpmConfidence ?? t.bpmConfidence,
             gridConfidence: analysis.gridConfidence ?? t.gridConfidence,
             keyConfidence: analysis.keyConfidence ?? t.keyConfidence,
+            structureConfidence: analysis.structureConfidence ?? t.structureConfidence,
+            hasVocalIntro: analysis.hasVocalIntro ?? t.hasVocalIntro,
             isVariableTempo: analysis.isVariableTempo ?? t.isVariableTempo,
             bpmRange: analysis.bpmRange ?? t.bpmRange,
             segmentBpms: analysis.segmentBpms ?? t.segmentBpms,
             grooveProfile: analysis.grooveProfile ?? t.grooveProfile,
             normGainDb: analysis.normGainDb ?? t.normGainDb,
+            integratedLufs: analysis.integratedLufs ?? t.integratedLufs,
+            truePeakDb: analysis.truePeakDb ?? t.truePeakDb,
             frameStepSec: analysis.frameStepSec ?? t.frameStepSec,
             energyCurve: analysis.energyCurve ?? t.energyCurve,
             bassCurve: analysis.bassCurve ?? t.bassCurve,
             vocalCurve: analysis.vocalCurve ?? t.vocalCurve,
+            percussionCurve: analysis.percussionCurve ?? t.percussionCurve,
+            phrases: analysis.phrases ?? t.phrases,
             breaksSec: analysis.breaksSec ?? t.breaksSec,
             dropsSec: analysis.dropsSec ?? t.dropsSec,
           };
         })
       );
       if (analysis.trackId.startsWith('drive-')) {
-        const matchedDeck =
-          deckARef.current.track?.id === analysis.trackId
-            ? deckARef.current.track
-            : deckBRef.current.track?.id === analysis.trackId
-            ? deckBRef.current.track
-            : null;
-        const explicitBpm =
-          matchedDeck && hasExplicitBpmTag(matchedDeck.name)
-            ? extractBpmFromTrackName(matchedDeck.name)
-            : null;
         setCachedDriveTrackAnalysis(analysis.trackId, {
-          bpm: explicitBpm || analysis.detectedBpm,
+          bpm: analysis.detectedBpm,
           musicalKey: analysis.detectedKey,
           introStartSec: analysis.introStartSec,
           outroStartSec: analysis.outroStartSec,
@@ -2265,27 +2240,42 @@ export default function App() {
       if (
         outgoingTrack &&
         outgoingTrack.sourceType === 'file' &&
-        (outgoingTrack.vocalCurve === undefined || outgoingTrack.grooveProfile === undefined)
+        (outgoingTrack.vocalCurve === undefined ||
+          outgoingTrack.grooveProfile === undefined ||
+          outgoingTrack.phrases === undefined)
       ) {
         const outUrl = outgoingTrack.videoUrl || outgoingTrack.audioUrl || '';
         const outAnalysis = outUrl
-          ? audioEngine.getCachedUrlAnalysis(outUrl) || (await audioEngine.analyzeAudioUrl(outUrl))
+          ? audioEngine.getCachedUrlAnalysis(outUrl) ||
+            (await audioEngine.analyzeAudioUrl(outUrl, {
+              id: outgoingTrack.id,
+              name: outgoingTrack.name,
+              durationSec: outgoingTrack.durationSec,
+              hintBpm: outgoingTrack.bpm ?? null,
+            }))
           : null;
         if (outAnalysis) {
           outgoingTrack = {
             ...outgoingTrack,
+            camelotCode: outAnalysis.camelotCode,
             bpmConfidence: outAnalysis.bpmConfidence,
             gridConfidence: outAnalysis.gridConfidence,
             keyConfidence: outAnalysis.keyConfidence,
+            structureConfidence: outAnalysis.structureConfidence,
+            hasVocalIntro: outAnalysis.hasVocalIntro,
             isVariableTempo: outAnalysis.isVariableTempo,
             bpmRange: outAnalysis.bpmRange,
             segmentBpms: outAnalysis.segmentBpms,
             grooveProfile: outAnalysis.grooveProfile,
             normGainDb: outAnalysis.normGainDb,
+            integratedLufs: outAnalysis.integratedLufs,
+            truePeakDb: outAnalysis.truePeakDb,
             frameStepSec: outAnalysis.frameStepSec,
             energyCurve: outAnalysis.energyCurve,
             bassCurve: outAnalysis.bassCurve,
             vocalCurve: outAnalysis.vocalCurve,
+            percussionCurve: outAnalysis.percussionCurve,
+            phrases: outAnalysis.phrases,
             breaksSec: outAnalysis.breaksSec,
             dropsSec: outAnalysis.dropsSec,
           };
@@ -2302,18 +2292,23 @@ export default function App() {
             incomingTrack.introStartSec === undefined ||
             incomingTrack.mixInCueSec === undefined ||
             incomingTrack.vocalCurve === undefined ||
-            incomingTrack.grooveProfile === undefined)
+            incomingTrack.grooveProfile === undefined ||
+            incomingTrack.phrases === undefined)
         ) {
           const analysis =
-            audioEngine.getCachedUrlAnalysis(inUrl) || (await audioEngine.analyzeAudioUrl(inUrl));
+            audioEngine.getCachedUrlAnalysis(inUrl) ||
+            (await audioEngine.analyzeAudioUrl(inUrl, {
+              id: incomingTrack.id,
+              name: incomingTrack.name,
+              durationSec: incomingTrack.durationSec,
+              hintBpm: incomingTrack.bpm ?? null,
+            }));
           if (analysis) {
-            const explicitInBpm = hasExplicitBpmTag(incomingTrack.name)
-              ? extractBpmFromTrackName(incomingTrack.name)
-              : null;
             incomingTrack = {
               ...incomingTrack,
-              bpm: explicitInBpm || analysis.detectedBpm || incomingTrack.bpm,
+              bpm: analysis.detectedBpm || incomingTrack.bpm,
               musicalKey: incomingTrack.musicalKey || analysis.detectedKey,
+              camelotCode: analysis.camelotCode,
               introStartSec: incomingTrack.introStartSec ?? analysis.introStartSec,
               outroStartSec: incomingTrack.outroStartSec ?? analysis.outroStartSec,
               beatOffsetSec: incomingTrack.beatOffsetSec ?? analysis.beatOffsetSec,
@@ -2325,15 +2320,21 @@ export default function App() {
               bpmConfidence: analysis.bpmConfidence,
               gridConfidence: analysis.gridConfidence,
               keyConfidence: analysis.keyConfidence,
+              structureConfidence: analysis.structureConfidence,
+              hasVocalIntro: analysis.hasVocalIntro,
               isVariableTempo: analysis.isVariableTempo,
               bpmRange: analysis.bpmRange,
               segmentBpms: analysis.segmentBpms,
               grooveProfile: analysis.grooveProfile,
               normGainDb: analysis.normGainDb,
+              integratedLufs: analysis.integratedLufs,
+              truePeakDb: analysis.truePeakDb,
               frameStepSec: analysis.frameStepSec,
               energyCurve: analysis.energyCurve,
               bassCurve: analysis.bassCurve,
               vocalCurve: analysis.vocalCurve,
+              percussionCurve: analysis.percussionCurve,
+              phrases: analysis.phrases,
               breaksSec: analysis.breaksSec,
               dropsSec: analysis.dropsSec,
             };
@@ -2575,13 +2576,8 @@ export default function App() {
         const meanBarMs = (240 / Math.max(55, avgMixBpm)) * 1000;
         const meanBeatMs = meanBarMs / 4;
 
-        let activeTechnique = plan.technique;
-        const useSyncedPll = plan.beatSyncAllowed || activeTechnique === 'tempo-transition';
-        const isHighImpactMode =
-          activeTechnique === 'echo-out' ||
-          activeTechnique === 'drop-mix' ||
-          activeTechnique === 'cut-mix' ||
-          activeTechnique === 'filter-mix';
+        const activeTechnique = plan.technique;
+        const useSyncedPll = plan.beatSyncAllowed;
 
         // If Loop Mix was selected and outgoing track has decoded buffer, engage audio-clock 4-beat loop cleanly
         let outLoopEngaged = false;
@@ -2619,7 +2615,7 @@ export default function App() {
         }
 
         showToast(
-          `${activeTechnique.toUpperCase()} (${sync.label}) · Deck ${fromDeckId} → Deck ${toDeckId}`
+          `${activeTechnique.toUpperCase()} (${sync.label}) · ${plan.compatibilityScore}/100 · Deck ${fromDeckId} → Deck ${toDeckId}`
         );
 
         // STAGE 1 — OFF-AIR PRE-SYNC LOCK (using Web Audio hardware clock)
@@ -2751,14 +2747,27 @@ export default function App() {
         const mixStartWallMs = performance.now();
         let lastLoopWallMs = mixStartWallMs;
         let lastUiSyncMs = -100;
-        let pllTrim = useSyncedPll ? preSyncTrim : 1;
-        let pllIntegral = useSyncedPll ? preSyncIntegral * 0.5 : 0;
-        let beatPhaseLocked = true;
         let accelAnchor: { wallMs: number; tStart: number } | null = null;
         let lastPhaseState: AutoDjPhase = 'blending';
-        let sustainedDriftMs = 0;
-        let autoCorrectedToFallback = false;
-        let headroomTrim = 1.0;
+
+        const sessionCtx = {
+          plan,
+          outgoingTrack,
+          incomingTrack,
+          fromStartRate,
+          startEffBpm,
+          endEffBpm,
+          toBaseBpm,
+          toGridMult,
+          fromBarOffSec: fromBarOff,
+          toBarOffSec: toBarOff,
+          startFromEq,
+          startFromVol,
+          startXf,
+          targetSide,
+          outLoopEngaged,
+        };
+        let stepState = AutoMixController.createStepState(plan, preSyncTrim, preSyncIntegral);
 
         setAutoDjPhase('blending');
 
@@ -2788,324 +2797,62 @@ export default function App() {
             t = Math.min(1, elapsedMs / targetMixMs);
           }
 
-          let baseFromRate = fromStartRate;
-          let baseToRate = 1;
-          let latestPhaseErrBeats = 0;
+          const stepOut = AutoMixController.stepFrame(sessionCtx, stepState, {
+            t,
+            dtSec,
+            fromTimeSec: activeFromEl ? activeFromEl.currentTime : fromDeck.currentTime,
+            toTimeSec: activeToEl ? activeToEl.currentTime : startInAtSec,
+            fromPlaying: Boolean(activeFromEl && !activeFromEl.paused),
+            toPlaying: Boolean(activeToEl && !activeToEl.paused),
+            limiterReductionDb: audioEngine.getMasterLimiterReduction(),
+          });
+          stepState = stepOut.state;
 
-          if (autoCorrectedToFallback || (!plan.beatSyncAllowed && activeTechnique !== 'tempo-transition')) {
-            baseFromRate = fromStartRate;
-            baseToRate = 1;
-            pllTrim = 1;
-            pllIntegral = 0;
-          } else {
-            // Coupled Master-Tempo Bridge (or gradual Tempo Transition across t = 0.16..0.84)
-            const rampStart = activeTechnique === 'tempo-transition' ? 0.16 : 0.28;
-            const rampSpan = activeTechnique === 'tempo-transition' ? 0.68 : 0.56;
-            let tempoRamp = 0;
-            if (t >= rampStart + rampSpan) {
-              tempoRamp = 1;
-            } else if (t > rampStart) {
-              const tr = (t - rampStart) / rampSpan;
-              tempoRamp = tr * tr * (3 - 2 * tr);
-            }
-            const targetEndEff =
-              activeTechnique === 'tempo-transition'
-                ? inBpm && inBpm > 40
-                  ? sync.mode === 'double'
-                    ? inBpm * 2
-                    : sync.mode === 'half'
-                    ? inBpm * 0.5
-                    : inBpm
-                  : endEffBpm
-                : endEffBpm;
-            const masterBpm = startEffBpm + (targetEndEff - startEffBpm) * tempoRamp;
-            baseFromRate = (masterBpm / Math.max(40, startEffBpm)) * fromStartRate;
-            baseToRate = masterBpm / Math.max(40, targetEndEff);
-
-            // Live Variable-Tempo PI PLL Phase Tracker
-            if (
-              activeFromEl &&
-              activeToEl &&
-              !activeFromEl.paused &&
-              !activeToEl.paused &&
-              liveOutBpm > 40 &&
-              toBaseBpm > 40
-            ) {
-              const liveBpmA = getInterpolatedBpmAt(
-                outgoingTrack,
-                activeFromEl.currentTime,
-                liveOutBpm
-              );
-              const liveBeatA = 60 / Math.max(55, liveBpmA);
-              const liveBpmB = getInterpolatedBpmAt(
-                incomingTrack,
-                activeToEl.currentTime,
-                toBaseBpm
-              );
-              const liveBeatB = (60 / Math.max(55, liveBpmB)) * toGridMult;
-
-              const pFrom =
-                ((((activeFromEl.currentTime - fromBarOff) / liveBeatA) % 1) + 1) % 1;
-              const pTo = ((((activeToEl.currentTime - toBarOff) / liveBeatB) % 1) + 1) % 1;
-              let errBeats = pFrom - pTo;
-              if (errBeats > 0.5) errBeats -= 1;
-              if (errBeats < -0.5) errBeats += 1;
-              latestPhaseErrBeats = Math.abs(errBeats);
-
-              if (t < 0.78) {
-                pllIntegral = Math.max(-0.26, Math.min(0.26, pllIntegral + errBeats * dtSec));
-                const desiredTrim = Math.max(
-                  0.962,
-                  Math.min(1.038, 1 + errBeats * 0.48 + pllIntegral * 0.22)
-                );
-                pllTrim = pllTrim * 0.72 + desiredTrim * 0.28;
-              } else if (t < 0.88) {
-                pllIntegral *= 0.7;
-                pllTrim = pllTrim * 0.68 + 0.32;
-              } else {
-                pllIntegral = 0;
-                pllTrim = 1;
-              }
-
-              // Self-Correction Guardrail: if sustained beat drift cannot stabilize, auto-switch to clean Echo Out fallback!
-              if (!outLoopEngaged && t > 0.2 && t < 0.74 && latestPhaseErrBeats > 0.165) {
-                sustainedDriftMs += dtSec * 1000;
-                if (sustainedDriftMs >= 650) {
-                  autoCorrectedToFallback = true;
-                  activeTechnique = 'echo-out';
-                  pllTrim = 1;
-                  pllIntegral = 0;
-                }
-              } else {
-                sustainedDriftMs = Math.max(0, sustainedDriftMs - dtSec * 500);
-              }
-            } else if (t >= 0.88) {
-              pllIntegral = 0;
-              pllTrim = 1;
-            } else if (t >= 0.78) {
-              pllTrim = pllTrim * 0.68 + 0.32;
-            }
+          if (stepOut.triggeredSafetyFallback) {
+            showToast('Auto-corrección DSP: aplicando Echo Out seguro');
           }
 
-          if (!beatPhaseLocked && (latestPhaseErrBeats < 0.08 || t >= 0.24)) {
-            beatPhaseLocked = true;
+          audioEngine.setDeckPlaybackRate(fromDeckId, stepOut.fromRate, true);
+          audioEngine.setDeckPlaybackRate(toDeckId, stepOut.toRate, true);
+          audioEngine.setDeckHeadroomTrim(fromDeckId, stepOut.headroomTrim);
+          audioEngine.setDeckHeadroomTrim(toDeckId, stepOut.headroomTrim);
+
+          audioEngine.setDeckEchoOut(fromDeckId, stepOut.echo);
+          audioEngine.setDeckReverb(fromDeckId, stepOut.reverb);
+
+          if (stepOut.stemOutWeights) {
+            audioEngine.setDeckStemMix(fromDeckId, stepOut.stemOutWeights, 0.05);
+          }
+          if (stepOut.stemInWeights) {
+            audioEngine.setDeckStemMix(toDeckId, stepOut.stemInWeights, 0.05);
           }
 
-          audioEngine.setDeckPlaybackRate(fromDeckId, baseFromRate, true);
-          audioEngine.setDeckPlaybackRate(toDeckId, baseToRate * pllTrim, true);
+          audioEngine.updateCrossfader(stepOut.crossfader);
+          audioEngine.updateChannelEq(fromDeckId, stepOut.fromEq);
+          audioEngine.updateChannelEq(toDeckId, stepOut.toEq);
 
-          // Real-Time Limiter / Peak Headroom Autocorrection
-          const limiterRed = audioEngine.getMasterLimiterReduction();
-          if (limiterRed < -3.5) {
-            headroomTrim = Math.max(0.76, headroomTrim - 0.025);
-          } else if (limiterRed > -1.0 && headroomTrim < 1.0) {
-            headroomTrim = Math.min(1.0, headroomTrim + 0.015);
-          }
-          audioEngine.setDeckHeadroomTrim(fromDeckId, headroomTrim);
-          audioEngine.setDeckHeadroomTrim(toDeckId, headroomTrim);
-
-          // Real Beat-Synced Echo Out FX Automation
-          const echoActiveNow = plan.useEchoOut || activeTechnique === 'echo-out';
-          if (echoActiveNow && t >= 0.06 && t < 0.98) {
-            const echoFade = t < 0.44 ? 1 : Math.max(0, 1 - (t - 0.44) / 0.54);
-            audioEngine.setDeckEchoOut(fromDeckId, {
-              active: true,
-              bpm: liveOutBpm,
-              echoBeats: plan.echoBeats,
-              sendLevel: t < 0.42 ? 0.9 : 0.0,
-              wetLevel: Number((0.78 * echoFade).toFixed(3)),
-              feedback: t < 0.65 ? 0.46 : 0.34,
-            });
-          } else {
-            audioEngine.setDeckEchoOut(fromDeckId, { active: false });
-          }
-
-          // Live Intelligent Stem Vocal Attenuation (prevents two lead singers colliding!)
-          if (plan.stemDuckTarget === 'outgoing') {
-            const duckCurve =
-              t < 0.12 ? t / 0.12 : t < 0.82 ? 1 : Math.max(0, 1 - (t - 0.82) / 0.18);
-            audioEngine.setDeckStemMix(
-              fromDeckId,
-              {
-                dry: Number((1 - 0.84 * duckCurve).toFixed(3)),
-                instrumental: Number((0.96 * duckCurve).toFixed(3)),
-                vocals: 0,
-                drumsBass: 0,
-              },
-              0.05
-            );
-          } else if (plan.stemDuckTarget === 'incoming') {
-            const restoreCurve = t < 0.45 ? 0 : Math.min(1, (t - 0.45) / 0.35);
-            audioEngine.setDeckStemMix(
-              toDeckId,
-              {
-                dry: Number((0.16 + 0.84 * restoreCurve).toFixed(3)),
-                instrumental: Number((0.96 * (1 - restoreCurve)).toFixed(3)),
-                vocals: 0,
-                drumsBass: 0,
-              },
-              0.05
-            );
-          }
-
-          // Crossfader & Channel Volume Envelopes Tailored to Active Technique
-          const fadeStartT = echoActiveNow
-            ? 0.08
-            : isHighImpactMode
-            ? 0.14
-            : beatPhaseLocked
-            ? 0.22
-            : 0.26;
-          const xfStartT = echoActiveNow ? 0.1 : isHighImpactMode ? 0.16 : 0.14;
-          const xfSpan = echoActiveNow ? 0.45 : isHighImpactMode ? 0.52 : 0.74;
-          const xfProg = t <= xfStartT ? 0 : Math.min(1, (t - xfStartT) / xfSpan);
-          const smoothXf = xfProg * xfProg * (3 - 2 * xfProg);
-          const xf = startXf + (targetSide - startXf) * smoothXf;
-
-          const iv = echoActiveNow
-            ? Math.max(0, Math.min(1, (t - 0.08) / 0.22))
-            : isHighImpactMode
-            ? Math.max(0, Math.min(1, (t - 0.14) / 0.24))
-            : Math.min(1, t / 0.42);
-          const inVol = Number((0.5 * (1 - Math.cos(Math.PI * iv))).toFixed(3));
-
-          const fadeEndT = echoActiveNow ? 0.46 : isHighImpactMode ? 0.68 : 0.88;
-          let outVol = startFromVol;
-          if (t >= fadeEndT) {
-            outVol = 0;
-          } else if (t > fadeStartT) {
-            const ov = (t - fadeStartT) / (fadeEndT - fadeStartT);
-            outVol = Number((startFromVol * 0.5 * (1 + Math.cos(Math.PI * ov))).toFixed(3));
-          }
-
-          // Technique-Adaptive 3-Band EQ & Filter Choreography
-          let outHigh = startFromEq.high;
-          let outMid = startFromEq.mid;
-          let outLow = startFromEq.low;
-          let outFilter = startFromEq.filter;
-          let inHigh = -3.0;
-          let inMid = -4.5;
-          let inLow = -24;
-          let inFilter = 0.2;
-          let nextPhase: AutoDjPhase = 'blending';
-
-          const isEqCarve = activeTechnique === 'eq-mix';
-          const midCarveDepth = isEqCarve ? -6.5 : -4.5;
-
-          if (echoActiveNow || isHighImpactMode) {
-            if (t < 0.26) {
-              nextPhase = 'blending';
-              const p1 = t / 0.26;
-              outLow = Number((startFromEq.low + (-24 - startFromEq.low) * p1).toFixed(1));
-              outMid = Number((startFromEq.mid - (echoActiveNow ? 6.0 : 4.0) * p1).toFixed(1));
-              outFilter = Number(
-                (startFromEq.filter + (activeTechnique === 'filter-mix' ? 0.68 : 0.5) * p1).toFixed(2)
-              );
-              inLow = activeTechnique === 'drop-mix' || activeTechnique === 'cut-mix' ? -8 : -14;
-              inMid = -2.0;
-              inHigh = -1.0;
-              inFilter = activeTechnique === 'filter-mix' ? -0.32 * (1 - p1) : 0.14 * (1 - p1);
-            } else if (t <= 0.52) {
-              nextPhase = 'bass-swap';
-              const s = (t - 0.26) / 0.26;
-              const smoothS = s * s * (3 - 2 * s);
-              outLow = -24;
-              outMid = Number((startFromEq.mid - 6.0 - 8.0 * smoothS).toFixed(1));
-              outHigh = Number((startFromEq.high - 6.0 * smoothS).toFixed(1));
-              outFilter = Number((startFromEq.filter + 0.55 + 0.25 * smoothS).toFixed(2));
-              inLow = Number((-12 + 12 * smoothS).toFixed(1));
-              inMid = Number((-2.0 + 2.0 * smoothS).toFixed(1));
-              inHigh = Number((-1.0 + 1.0 * smoothS).toFixed(1));
-              inFilter = 0;
-            } else {
-              nextPhase = 'gliding';
-              outLow = -24;
-              outMid = -16;
-              outHigh = -12;
-              outFilter = 0.82;
-              inLow = 0;
-              inMid = 0;
-              inHigh = 0;
-              inFilter = 0;
-            }
-          } else if (t < 0.24) {
-            nextPhase = 'blending';
-            inLow = -24;
-            inMid = midCarveDepth;
-            inHigh = -3.0;
-            inFilter = 0.2;
-          } else if (t < 0.4) {
-            nextPhase = 'blending';
-            const p2 = (t - 0.24) / 0.16;
-            inLow = Number((-24 + 8 * p2).toFixed(1));
-            inMid = Number((midCarveDepth + Math.abs(midCarveDepth) * 0.55 * p2).toFixed(1));
-            inHigh = Number((-3.0 + 2.5 * p2).toFixed(1));
-            inFilter = Number((0.2 - 0.14 * p2).toFixed(2));
-            outHigh = Number((startFromEq.high - 2.0 * p2).toFixed(1));
-            outMid = Number((startFromEq.mid - (isEqCarve ? 3.2 : 2.0) * p2).toFixed(1));
-          } else if (t <= 0.62) {
-            nextPhase = 'bass-swap';
-            const s = (t - 0.4) / 0.22;
-            const smoothS = s * s * (3 - 2 * s);
-            inLow = Number((-16 + 16 * smoothS).toFixed(1));
-            outLow = Number((startFromEq.low + (-24 - startFromEq.low) * smoothS).toFixed(1));
-            inMid = Number((-2.0 + 2.0 * smoothS).toFixed(1));
-            inHigh = Number((-0.5 + 0.5 * smoothS).toFixed(1));
-            inFilter = Number((0.06 * (1 - smoothS)).toFixed(2));
-            outMid = Number((startFromEq.mid - 2.5 - 4.0 * smoothS).toFixed(1));
-            outHigh = Number((startFromEq.high - 2.0 - 2.0 * smoothS).toFixed(1));
-          } else {
-            nextPhase = 'gliding';
-            const sExit = (t - 0.62) / 0.38;
-            inLow = 0;
-            inMid = 0;
-            inHigh = 0;
-            inFilter = 0;
-            outLow = -24;
-            outMid = Number((startFromEq.mid - 6.5 - 8.5 * sExit).toFixed(1));
-            outHigh = Number((startFromEq.high - 4.0 - 5.0 * sExit).toFixed(1));
-            outFilter = Number((startFromEq.filter + 0.62 * sExit).toFixed(2));
-          }
-
-          const fromEqLive: ChannelEqState = {
-            high: outHigh,
-            mid: outMid,
-            low: outLow,
-            filter: outFilter,
-            volume: outVol,
-          };
-          const toEqLive: ChannelEqState = {
-            high: inHigh,
-            mid: inMid,
-            low: inLow,
-            filter: inFilter,
-            volume: inVol,
-          };
-          audioEngine.updateCrossfader(xf);
-          audioEngine.updateChannelEq(fromDeckId, fromEqLive);
-          audioEngine.updateChannelEq(toDeckId, toEqLive);
-
-          const phaseChanged = nextPhase !== lastPhaseState;
+          const phaseChanged = stepOut.phase !== lastPhaseState;
           if (phaseChanged) {
-            lastPhaseState = nextPhase;
-            setAutoDjPhase(nextPhase);
+            lastPhaseState = stepOut.phase;
+            setAutoDjPhase(stepOut.phase);
           }
 
           if (now - lastUiSyncMs >= 32 || t >= 1 || phaseChanged) {
             lastUiSyncMs = now;
+            const uiRate = stepOut.toRate;
             setDeck(toDeckId, (prev) => ({
               ...prev,
-              playbackRate: Number(baseToRate.toFixed(4)),
+              playbackRate: uiRate,
               syncedBpm:
-                Math.abs(baseToRate - 1) <= 0.004
+                Math.abs(uiRate - 1) <= 0.004
                   ? null
-                  : Math.round(toBaseBpm * baseToRate * 10) / 10,
+                  : Math.round(toBaseBpm * uiRate * 10) / 10,
             }));
             setMixer((prev) => ({
               ...prev,
-              crossfader: Number(xf.toFixed(3)),
-              [fromDeckId]: fromEqLive,
-              [toDeckId]: toEqLive,
+              crossfader: stepOut.crossfader,
+              [fromDeckId]: stepOut.fromEq,
+              [toDeckId]: stepOut.toEq,
             }));
           }
 
@@ -3128,6 +2875,7 @@ export default function App() {
               }
             }
             audioEngine.setDeckEchoOut(fromDeckId, { active: false });
+            audioEngine.setDeckReverb(fromDeckId, { active: false });
             audioEngine.setDeckHeadroomTrim(fromDeckId, 1.0);
             audioEngine.setDeckHeadroomTrim(toDeckId, 1.0);
             audioEngine.setDeckStemMode(fromDeckId, fromDeck.stemMode);
@@ -4486,11 +4234,37 @@ export default function App() {
         ? extractBpmFromTrackName(file.name)
         : null;
       const cachedMeta = getCachedDriveTrackAnalysis(file.id);
-      const track: TrackItem = {
+      const analysis = await audioEngine.analyzeAudioUrl(objectUrl, {
         id: `drive-${file.id}`,
         name: file.name,
-        bpm: parsedBpm ?? cachedMeta?.bpm ?? undefined,
-        musicalKey: cachedMeta?.musicalKey,
+        durationSec,
+        hintBpm: parsedBpm ?? cachedMeta?.bpm ?? null,
+      });
+      if (loadSeq !== driveDeckLoadSeqRef.current[deckId]) return;
+
+      const calibratedBpm =
+        analysis?.detectedBpm ?? parsedBpm ?? cachedMeta?.bpm ?? undefined;
+      if (analysis) {
+        setCachedDriveTrackAnalysis(file.id, {
+          bpm: calibratedBpm ?? analysis.detectedBpm,
+          musicalKey: analysis.detectedKey,
+          introStartSec: analysis.introStartSec,
+          outroStartSec: analysis.outroStartSec,
+          beatOffsetSec: analysis.beatOffsetSec,
+          barOffsetSec: analysis.barOffsetSec,
+          coroStartSec: analysis.coroStartSec,
+          coroMixOutSec: analysis.coroMixOutSec,
+          coroDropInSec: analysis.coroDropInSec,
+          mixInCueSec: analysis.mixInCueSec,
+        });
+      }
+
+      let track: TrackItem = {
+        id: `drive-${file.id}`,
+        name: file.name,
+        bpm: calibratedBpm,
+        musicalKey: cachedMeta?.musicalKey ?? analysis?.detectedKey,
+        camelotCode: analysis?.camelotCode,
         durationSec,
         sourceType: 'file',
         audioUrl: isVideo ? undefined : objectUrl,
@@ -4498,29 +4272,93 @@ export default function App() {
         isVideo,
         playlistIds: [],
         hasAiLyrics: false,
-        introStartSec: cachedMeta?.introStartSec,
-        outroStartSec: cachedMeta?.outroStartSec,
-        beatOffsetSec: cachedMeta?.beatOffsetSec,
-        barOffsetSec: cachedMeta?.barOffsetSec,
-        coroStartSec: cachedMeta?.coroStartSec,
-        coroMixOutSec: cachedMeta?.coroMixOutSec,
-        coroDropInSec: cachedMeta?.coroDropInSec,
-        mixInCueSec: cachedMeta?.mixInCueSec,
+        introStartSec: cachedMeta?.introStartSec ?? analysis?.introStartSec,
+        outroStartSec: cachedMeta?.outroStartSec ?? analysis?.outroStartSec,
+        beatOffsetSec: cachedMeta?.beatOffsetSec ?? analysis?.beatOffsetSec,
+        barOffsetSec: cachedMeta?.barOffsetSec ?? analysis?.barOffsetSec,
+        coroStartSec: cachedMeta?.coroStartSec ?? analysis?.coroStartSec,
+        coroMixOutSec: cachedMeta?.coroMixOutSec ?? analysis?.coroMixOutSec,
+        coroDropInSec: cachedMeta?.coroDropInSec ?? analysis?.coroDropInSec,
+        mixInCueSec: cachedMeta?.mixInCueSec ?? analysis?.mixInCueSec,
+        bpmConfidence: analysis?.bpmConfidence,
+        gridConfidence: analysis?.gridConfidence,
+        keyConfidence: analysis?.keyConfidence,
+        structureConfidence: analysis?.structureConfidence,
+        hasVocalIntro: analysis?.hasVocalIntro,
+        isVariableTempo: analysis?.isVariableTempo,
+        bpmRange: analysis?.bpmRange,
+        segmentBpms: analysis?.segmentBpms,
+        grooveProfile: analysis?.grooveProfile,
+        normGainDb: analysis?.normGainDb,
+        integratedLufs: analysis?.integratedLufs,
+        truePeakDb: analysis?.truePeakDb,
+        frameStepSec: analysis?.frameStepSec,
+        energyCurve: analysis?.energyCurve,
+        bassCurve: analysis?.bassCurve,
+        vocalCurve: analysis?.vocalCurve,
+        percussionCurve: analysis?.percussionCurve,
+        phrases: analysis?.phrases,
+        breaksSec: analysis?.breaksSec,
+        dropsSec: analysis?.dropsSec,
       };
+      if (typeof track.normGainDb === 'number') {
+        audioEngine.setDeckLoudnessNormDb(deckId, track.normGainDb);
+      }
+
+      const otherDeckId: DeckId = deckId === 'A' ? 'B' : 'A';
+      const otherDeck = otherDeckId === 'A' ? deckARef.current : deckBRef.current;
+      let startAtCue = 0;
+      let initialRate = 1;
+      let initialSyncedBpm: number | null = null;
+      if (
+        mixerRef.current.autoMixEnabled &&
+        otherDeck.isPlaying &&
+        otherDeck.track &&
+        autoTransitionDeckRef.current === null
+      ) {
+        const plan = planDjTransition({
+          outgoing: otherDeck.track,
+          incoming: track,
+          currentTimeSec: otherDeck.currentTime,
+          outgoingPlaybackRate: otherDeck.playbackRate ?? 1,
+          mixStyle: autoDjMixStyleRef.current,
+          isManual: false,
+        });
+        standbyPlanRef.current = {
+          pairKey: `${otherDeck.track.id}->${track.id}:${autoDjMixStyleRef.current}`,
+          plan,
+        };
+        startAtCue = plan.inCueSec;
+        initialRate = plan.beatSyncAllowed ? plan.startRatio : 1;
+        initialSyncedBpm =
+          plan.beatSyncAllowed && plan.sync.mode !== 'fallback' ? plan.sync.targetBpm : null;
+        const rateFrom = Math.max(0.5, otherDeck.playbackRate ?? 1);
+        setAutoDjNextInfo((prev) => ({
+          ...prev,
+          name: track.name,
+          bpm: track.bpm ?? null,
+          targetRate: initialRate,
+          syncModeLabel: `${plan.technique.toUpperCase()} · ${plan.sync.label}`,
+          mixInSec: Math.max(0, Math.ceil((plan.outCueSec - otherDeck.currentTime) / rateFrom)),
+          suggestedMixOutSec: plan.outCueSec,
+          suggestedMixInSec: plan.inCueSec,
+        }));
+      }
+
       deckConsumedRef.current[deckId] = false;
       setDeck(deckId, (prev) => ({
         ...prev,
         source: 'local',
         track,
         isPlaying: false,
-        currentTime: 0,
+        currentTime: startAtCue,
         duration: durationSec,
-        playbackRate: 1,
-        syncedBpm: null,
-        cuePoint: 0,
+        playbackRate: initialRate,
+        syncedBpm: initialSyncedBpm,
+        cuePoint: track.introStartSec ?? startAtCue,
         showLyricsOverlay: false,
       }));
-      if (mixerRef.current.autoMixEnabled) {
+      if (mixerRef.current.autoMixEnabled && !otherDeck.isPlaying) {
         ensureOppositeDeckQueued(deckId, track, false);
       }
       setMobileActiveDeck(deckId);
