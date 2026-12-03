@@ -115,7 +115,7 @@ export function stepAutoMixFrame(
       startEffBpm,
       targetEndEffBpm: endEffBpm,
       fromStartRate,
-      isTempoTransition: false,
+      isTempoTransition: Math.abs(startEffBpm - endEffBpm) / Math.max(60, startEffBpm) > 0.035,
     });
     baseFromRate = coupled.fromRate;
     baseToRate = coupled.toRate;
@@ -195,21 +195,15 @@ export function stepAutoMixFrame(
 
   let stemOutWeights: AutoMixStepOutput['stemOutWeights'];
   let stemInWeights: AutoMixStepOutput['stemInWeights'];
-  if (plan.stemDuckTarget === 'outgoing') {
-    const duckCurve = t < 0.12 ? t / 0.12 : t < 0.82 ? 1 : Math.max(0, 1 - (t - 0.82) / 0.18);
-    stemOutWeights = {
-      dry: Number((1 - 0.84 * duckCurve).toFixed(3)),
-      instrumental: Number((0.96 * duckCurve).toFixed(3)),
-      vocals: 0,
-      drumsBass: 0,
-    };
-  } else if (plan.stemDuckTarget === 'incoming') {
-    const restoreCurve = t < 0.45 ? 0 : Math.min(1, (t - 0.45) / 0.35);
+  if (plan.stemDuckTarget === 'incoming') {
+    // Isolate incoming Deck B to instrumental/drums while Deck A sings its chorus (Bars 1–11, t < 0.68),
+    // then open full B dry vocals right on Beat-1 of the vocal handover (t = 0.68..0.76)!
+    const restoreCurve = t < 0.68 ? 0 : Math.min(1, (t - 0.68) / 0.08);
     stemInWeights = {
-      dry: Number((0.16 + 0.84 * restoreCurve).toFixed(3)),
-      instrumental: Number((0.96 * (1 - restoreCurve)).toFixed(3)),
+      dry: Number((0.08 + 0.92 * restoreCurve).toFixed(3)),
+      instrumental: Number((0.78 * (1 - restoreCurve)).toFixed(3)),
       vocals: 0,
-      drumsBass: 0,
+      drumsBass: Number((0.42 * (1 - restoreCurve)).toFixed(3)),
     };
   }
 

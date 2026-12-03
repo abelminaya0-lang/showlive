@@ -2422,18 +2422,18 @@ export default function App() {
           volume: startFromVol,
         },
         [toDeckId]: {
-          high: -3.0,
+          high: -2.0,
           mid: -4.5,
           low: -24,
-          filter: 0.2,
+          filter: 0,
           volume: 0.0,
         },
       }));
       audioEngine.updateChannelEq(toDeckId, {
-        high: -3.0,
+        high: -2.0,
         mid: -4.5,
         low: -24,
-        filter: 0.2,
+        filter: 0,
         volume: 0.0,
       });
 
@@ -2609,7 +2609,7 @@ export default function App() {
         if (plan.stemDuckTarget === 'incoming') {
           audioEngine.setDeckStemMix(
             toDeckId,
-            { dry: 0.16, instrumental: 0.96, vocals: 0, drumsBass: 0 },
+            { dry: 0.08, instrumental: 0.78, vocals: 0, drumsBass: 0.42 },
             0.03
           );
         }
@@ -2697,10 +2697,10 @@ export default function App() {
               audioEngine.setDeckPlaybackRate(toDeckId, initialRatio * preSyncTrim, true);
 
               audioEngine.updateChannelEq(toDeckId, {
-                high: -3.0,
+                high: -2.0,
                 mid: -4.5,
                 low: -24,
-                filter: 0.2,
+                filter: 0,
                 volume: 0.0,
               });
 
@@ -2809,7 +2809,7 @@ export default function App() {
           stepState = stepOut.state;
 
           if (stepOut.triggeredSafetyFallback) {
-            showToast('Auto-corrección DSP: aplicando Echo Out seguro');
+            showToast('Auto-corrección DSP: ajustando transición limpia');
           }
 
           audioEngine.setDeckPlaybackRate(fromDeckId, stepOut.fromRate, true);
@@ -2817,8 +2817,8 @@ export default function App() {
           audioEngine.setDeckHeadroomTrim(fromDeckId, stepOut.headroomTrim);
           audioEngine.setDeckHeadroomTrim(toDeckId, stepOut.headroomTrim);
 
-          audioEngine.setDeckEchoOut(fromDeckId, stepOut.echo);
-          audioEngine.setDeckReverb(fromDeckId, stepOut.reverb);
+          audioEngine.setDeckEchoOut(fromDeckId, { active: false });
+          audioEngine.setDeckReverb(fromDeckId, { active: false });
 
           if (stepOut.stemOutWeights) {
             audioEngine.setDeckStemMix(fromDeckId, stepOut.stemOutWeights, 0.05);
@@ -3059,7 +3059,7 @@ export default function App() {
     );
 
     // Proactively ensure opposite deck is pre-loaded & analyzed before mix point
-    if (realRemaining <= 28 && autoTransitionDeckRef.current !== deckId) {
+    if ((realRemaining <= 60 || currentTime >= 10) && autoTransitionDeckRef.current !== deckId) {
       ensureOppositeDeckQueued(deckId, activeDeck.track, false);
     }
 

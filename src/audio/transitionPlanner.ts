@@ -63,6 +63,9 @@ export interface DjTransitionPlan {
   echoBeats: 0.5 | 0.75;
   useOutLoop: boolean;
   outLoopBeats: 2 | 4;
+  useInLoop: boolean;
+  inLoopBeats: 4 | 8;
+  inLoopCueSec: number;
   stemDuckTarget: StemDuckTarget;
   harmonicScore: number;
   vocalCollisionScore: number;
@@ -85,9 +88,9 @@ export function resolveDurationModeFromMixStyle(
 /**
  * Computes minimum and ideal mix-out playtime window for a track given its real duration,
  * detected chorus/outro sections, and the active SongDurationMode.
- * Explicitly prevents cutting too fast ("NO MEZCLES DEMASIADO RÁPIDO"):
- * On full club tracks (>= 155s), default `dj-profesional` ensures >= 90s played and targets 120–180s
- * after letting the main chorus breathe cleanly. On short tracks (< 155s), scales proportionally!
+ * On full club tracks (>= 155s), default `dj-profesional` lets the audience enjoy ~90–180s
+ * and at least one full chorus, starting the blend early enough so the incoming track's rhythm
+ * locks in underneath the chorus and assumes lead vocals right as the outgoing chorus concludes.
  */
 export function computePlaytimeWindow(
   track: TrackCueAnalysisLike | null | undefined,
@@ -99,13 +102,12 @@ export function computePlaytimeWindow(
   const maxOutSec = Math.max(4.5, dur - minTailSec);
   const isFullLength = dur >= 155;
 
-  // Locate verified chorus peak/end if present
   const lyricChorus = extractChorusFromLyrics(track?.lyrics);
   const firstChorusEnd =
     lyricChorus.firstChorusSec !== null
-      ? lyricChorus.firstChorusSec + 18
+      ? lyricChorus.firstChorusSec + 16
       : typeof track?.coroStartSec === 'number' && track.coroStartSec < dur * 0.65
-      ? track.coroStartSec + 16
+      ? track.coroStartSec + 14
       : null;
 
   let minOutSec: number;
@@ -135,7 +137,7 @@ export function computePlaytimeWindow(
       const outro =
         typeof track?.outroStartSec === 'number' && track.outroStartSec >= minOutSec
           ? track.outroStartSec
-          : dur - Math.min(20, Math.max(6, dur * 0.18));
+          : dur - Math.min(24, Math.max(6, dur * 0.18));
       targetOutSec = Math.max(minOutSec, Math.min(maxOutSec, outro));
       break;
     }
@@ -147,14 +149,13 @@ export function computePlaytimeWindow(
     }
     case 'dj-profesional':
     default: {
-      // Default DJ Profesional mode: 90s min on standard songs, 120–180s natural window respecting chorus!
-      minOutSec = isFullLength ? Math.min(maxOutSec - 2, 90) : Math.max(4.5, dur * 0.54);
-      if (isFullLength && firstChorusEnd !== null && firstChorusEnd > minOutSec && firstChorusEnd < maxOutSec - 15) {
-        minOutSec = Math.min(maxOutSec - 4, Math.max(minOutSec, firstChorusEnd));
+      minOutSec = isFullLength ? Math.min(maxOutSec - 2, 90) : Math.max(4.5, dur * 0.5);
+      if (isFullLength && firstChorusEnd !== null && firstChorusEnd > minOutSec && firstChorusEnd < maxOutSec - 18) {
+        minOutSec = Math.min(maxOutSec - 6, Math.max(minOutSec, firstChorusEnd));
       }
       const idealCenter = isFullLength
-        ? Math.min(180, Math.max(120, dur * 0.7))
-        : dur * 0.68;
+        ? Math.min(180, Math.max(120, dur * 0.68))
+        : dur * 0.62;
       targetOutSec = Math.max(minOutSec, Math.min(maxOutSec, idealCenter));
       break;
     }
@@ -203,6 +204,36 @@ function snapSecToBar(
   return Number(Math.max(minSec, Math.min(maxSec, snapped)).toFixed(3));
 }
 
+function detectFirstMainVocalSec(inTrack: TrackCueAnalysisLike): number | null {
+  const introStart = Math.max(0, inTrack.introStartSec ?? 0);
+  if (inTrack.lyrics && inTrack.lyrics.length > 0) {
+    const firstSung = inTrack.lyrics.find(
+      (l) => l.timeSec >= introStart && !/\b(intro|instrumental|solo)\b/i.test(l.section || '')
+    );
+    if (firstSung) return firstSung.timeSec;
+  }
+  if (inTrack.phrases && inTrack.phrases.length > 0) {
+    const sungPhrase = inTrack.phrases.find(
+      (p) =>
+        p.startSec >= introStart &&
+        (p.type === 'verse' || p.type === 'chorus') &&
+        p.vocalDensity >= 0.32
+    );
+    if (sungPhrase) return sungPhrase.startSec;
+  }
+  if (inTrack.vocalCurve && inTrack.vocalCurve.length >= 4 && inTrack.frameStepSec) {
+    const step = inTrack.frameStepSec;
+    const bStart = Math.max(0, Math.floor(introStart / step));
+    const bMax = Math.min(inTrack.vocalCurve.length - 2, Math.ceil(Math.min(inTrack.durationSec * 0.55, 65) / step));
+    for (let b = bStart; b <= bMax; b++) {
+      if (inTrack.vocalCurve[b] >= 0.36 && inTrack.vocalCurve[b + 1] >= 0.34) {
+        return Number((b * step).toFixed(2));
+      }
+    }
+  }
+  return null;
+}
+
 export function evaluateGroovePairCompatibility(
   gOut: GrooveProfile | undefined,
   gIn: GrooveProfile | undefined
@@ -210,45 +241,49 @@ export function evaluateGroovePairCompatibility(
   const a = gOut || 'four-on-floor';
   const b = gIn || 'four-on-floor';
   if (a === 'free-melodic' || b === 'free-melodic') {
-    return { compat: 0.48, clashRisk: 0.25, maxOverlapBars: 2 };
+    return { compat: 0.48, clashRisk: 0.25, maxOverlapBars: 8 };
   }
   if (a === b) {
-    if (a === 'latin-perc') {
-      return { compat: 0.84, clashRisk: 0.42, maxOverlapBars: 4 };
+    if (a === 'four-on-floor') {
+      return { compat: 0.96, clashRisk: 0.16, maxOverlapBars: 32 };
     }
-    return { compat: 0.96, clashRisk: 0.16, maxOverlapBars: 16 };
+    if (a === 'latin-perc') {
+      return { compat: 0.84, clashRisk: 0.38, maxOverlapBars: 16 };
+    }
+    return { compat: 0.94, clashRisk: 0.2, maxOverlapBars: 16 };
   }
   if (
     (a === 'four-on-floor' && b === 'dembow') ||
     (a === 'dembow' && b === 'four-on-floor')
   ) {
-    return { compat: 0.68, clashRisk: 0.52, maxOverlapBars: 4 };
-  }
-  if (
-    (a === 'latin-perc' && b === 'dembow') ||
-    (a === 'dembow' && b === 'latin-perc')
-  ) {
-    return { compat: 0.54, clashRisk: 0.72, maxOverlapBars: 2 };
-  }
-  if (
-    (a === 'latin-perc' && b === 'four-on-floor') ||
-    (a === 'four-on-floor' && b === 'latin-perc')
-  ) {
-    return { compat: 0.46, clashRisk: 0.76, maxOverlapBars: 2 };
+    return { compat: 0.72, clashRisk: 0.46, maxOverlapBars: 16 };
   }
   if (
     (a === 'halftime-urban' && b === 'four-on-floor') ||
     (a === 'four-on-floor' && b === 'halftime-urban')
   ) {
-    return { compat: 0.72, clashRisk: 0.45, maxOverlapBars: 4 };
+    return { compat: 0.74, clashRisk: 0.42, maxOverlapBars: 16 };
   }
-  return { compat: 0.65, clashRisk: 0.48, maxOverlapBars: 4 };
+  if (
+    (a === 'latin-perc' && b === 'dembow') ||
+    (a === 'dembow' && b === 'latin-perc')
+  ) {
+    return { compat: 0.58, clashRisk: 0.62, maxOverlapBars: 8 };
+  }
+  if (
+    (a === 'latin-perc' && b === 'four-on-floor') ||
+    (a === 'four-on-floor' && b === 'latin-perc')
+  ) {
+    return { compat: 0.52, clashRisk: 0.66, maxOverlapBars: 8 };
+  }
+  return { compat: 0.66, clashRisk: 0.45, maxOverlapBars: 8 };
 }
 
 function generateOutCandidates(
   outTrack: TrackCueAnalysisLike,
   currentTimeSec: number,
   durationMode: SongDurationMode,
+  estMixDurationSec: number,
   isManual: boolean
 ): Array<{ sec: number; label: string; isBreakOrOutro: boolean; bonus: number }> {
   const dur = Math.max(8, outTrack.durationSec || 180);
@@ -281,20 +316,8 @@ function generateOutCandidates(
     if (typeof raw !== 'number' || !Number.isFinite(raw)) return;
     const clamped = snapSecToBar(raw, barOff, bpm, floorSec, ceilSec);
     if (clamped >= currentTimeSec - 0.5 && clamped <= dur - 3) {
-      // Slightly soften exit cue if exact moment sits right in heavy center vocals while a vocal-free bar sits +/-1 bar nearby
-      let refinedSec = clamped;
-      if (outTrack.vocalCurve && outTrack.frameStepSec && !isBreakOrOutro) {
-        const curV = sampleCurveWindow(outTrack.vocalCurve, outTrack.frameStepSec, clamped, barSec, 0.4);
-        if (curV > 0.58) {
-          const nextBar = Math.min(ceilSec, clamped + barSec);
-          const nextV = sampleCurveWindow(outTrack.vocalCurve, outTrack.frameStepSec, nextBar, barSec, 0.4);
-          if (nextV < curV - 0.14) {
-            refinedSec = nextBar;
-          }
-        }
-      }
-      if (!candidates.some((c) => Math.abs(c.sec - refinedSec) < barSec * 0.6)) {
-        candidates.push({ sec: refinedSec, label, isBreakOrOutro, bonus });
+      if (!candidates.some((c) => Math.abs(c.sec - clamped) < barSec * 0.6)) {
+        candidates.push({ sec: clamped, label, isBreakOrOutro, bonus });
       }
     }
   };
@@ -307,22 +330,29 @@ function generateOutCandidates(
     pushSnap(quickStart, 'adaptive-phrase', false, 0.28);
   }
 
-  // Respect recognized chorus plateau exit in dj-profesional / discoteca / evento-social / fiesta-rapida
+  // Handover anticipation (~72% into the blend): begin introducing incoming beat DURING outgoing chorus
+  // so incoming song reaches full bass & vocal readiness right as the outgoing chorus ends!
+  const anticipationLeadSec = Math.min(estMixDurationSec * 0.72, Math.max(barSec * 2, dur * 0.24));
+
   if (durationMode !== 'cancion-completa') {
     const lyricChorus = extractChorusFromLyrics(outTrack.lyrics);
     if (lyricChorus.lastChorusEndSec !== null && lyricChorus.lastChorusEndSec >= floorSec * 0.9) {
-      pushSnap(lyricChorus.lastChorusEndSec, 'lyric-chorus-end', false, 0.36);
+      pushSnap(lyricChorus.lastChorusEndSec - anticipationLeadSec, 'chorus-overlap-entry', false, 0.42);
+      pushSnap(lyricChorus.lastChorusEndSec - barSec * 2, 'lyric-chorus-end', false, 0.3);
     } else if (lyricChorus.lastChorusSec !== null && lyricChorus.lastChorusSec + barSec * 4 >= floorSec * 0.9) {
-      pushSnap(lyricChorus.lastChorusSec + barSec * 4, 'lyric-chorus-tail', false, 0.28);
+      pushSnap(lyricChorus.lastChorusSec + barSec * 4 - anticipationLeadSec, 'chorus-overlap-entry', false, 0.36);
     }
     if (typeof outTrack.coroMixOutSec === 'number') {
-      pushSnap(outTrack.coroMixOutSec, 'dsp-coro-mixout', false, 0.33);
+      pushSnap(outTrack.coroMixOutSec - anticipationLeadSec, 'dsp-chorus-overlap', false, 0.38);
+      pushSnap(outTrack.coroMixOutSec, 'dsp-coro-mixout', false, 0.26);
     }
   }
 
-  // Structural musical phrase boundaries (break, instrumental, outro)
   if (outTrack.phrases && outTrack.phrases.length > 0) {
     for (const ph of outTrack.phrases) {
+      if (ph.type === 'chorus' && ph.endSec >= floorSec && ph.endSec <= dur - 4) {
+        pushSnap(ph.endSec - anticipationLeadSec, 'phrase-chorus-overlap', false, 0.38);
+      }
       if (ph.startSec >= floorSec * 0.92 && ph.startSec <= ceilSec) {
         if (ph.type === 'outro' || ph.type === 'break' || ph.type === 'instrumental') {
           pushSnap(
@@ -339,21 +369,21 @@ function generateOutCandidates(
   if (outTrack.breaksSec && outTrack.breaksSec.length > 0) {
     for (const brk of outTrack.breaksSec) {
       if (brk >= floorSec * 0.9 && brk < ceilSec) {
-        pushSnap(brk, 'break', true, 0.32);
+        pushSnap(brk, 'break', true, 0.3);
       }
     }
   }
 
   if (typeof outTrack.outroStartSec === 'number') {
     pushSnap(
-      outTrack.outroStartSec,
+      outTrack.outroStartSec - (durationMode === 'cancion-completa' ? barSec * 2 : anticipationLeadSec * 0.5),
       'outro',
       true,
       durationMode === 'cancion-completa' ? 0.42 : 0.26
     );
   }
 
-  pushSnap(windowSpec.targetOutSec, 'mode-target-phrase', false, 0.16);
+  pushSnap(windowSpec.targetOutSec - anticipationLeadSec * 0.45, 'mode-target-phrase', false, 0.2);
 
   return candidates.sort((a, b) => a.sec - b.sec);
 }
@@ -361,8 +391,17 @@ function generateOutCandidates(
 function generateInCandidates(
   inTrack: TrackCueAnalysisLike,
   durationMode: SongDurationMode,
+  estMixDurationSec: number,
   isManual: boolean
-): Array<{ sec: number; label: string; isDropTarget: boolean; isVocalIntro: boolean; bonus: number }> {
+): Array<{
+  sec: number;
+  label: string;
+  isDropTarget: boolean;
+  isVocalIntro: boolean;
+  firstVocalSec: number | null;
+  cleanLoopCueSec: number | null;
+  bonus: number;
+}> {
   const dur = Math.max(6, inTrack.durationSec || 180);
   const bpm = inTrack.bpm && inTrack.bpm > 40 ? inTrack.bpm : 100;
   const barSec = (60 / bpm) * 4;
@@ -370,11 +409,37 @@ function generateInCandidates(
 
   const introStart = Math.max(0, Math.min(dur - 4, inTrack.introStartSec ?? 0));
   const mixInCue = Math.max(introStart, Math.min(dur - 4, inTrack.mixInCueSec ?? introStart));
+  const firstVocalSec = detectFirstMainVocalSec(inTrack);
+
+  // Locate cleanest low-vocal instrumental Beat-1 bar in first 35% of track
+  let cleanLoopCueSec: number | null = null;
+  if (inTrack.vocalCurve && inTrack.vocalCurve.length >= 4 && inTrack.frameStepSec) {
+    const step = inTrack.frameStepSec;
+    const maxScanSec = Math.min(dur * 0.35, 42);
+    let lowestVocal = 999;
+    let k = Math.max(0, Math.ceil((introStart - barOff) / barSec));
+    while (true) {
+      const t = barOff + k * barSec;
+      if (t > maxScanSec || t > dur - 6) break;
+      const v = sampleCurveWindow(inTrack.vocalCurve, step, t, barSec * 2, 0.5);
+      if (v < lowestVocal - 0.04) {
+        lowestVocal = v;
+        cleanLoopCueSec = Number(t.toFixed(3));
+      }
+      k++;
+    }
+    if (lowestVocal >= 0.34) {
+      cleanLoopCueSec = null;
+    }
+  }
+
   const candidates: Array<{
     sec: number;
     label: string;
     isDropTarget: boolean;
     isVocalIntro: boolean;
+    firstVocalSec: number | null;
+    cleanLoopCueSec: number | null;
     bonus: number;
   }> = [];
 
@@ -393,14 +458,33 @@ function generateInCandidates(
         label,
         isDropTarget,
         isVocalIntro: checkVocalAt(safeSec),
+        firstVocalSec,
+        cleanLoopCueSec,
         bonus,
       });
     }
   };
 
+  // Pre-calculated vocal alignment cue: if B has enough instrumental intro, start B so its 1st vocal
+  // arrives cleanly around t=0.72 right when A's vocal phrase ends!
+  if (firstVocalSec !== null && firstVocalSec - introStart >= barSec * 4) {
+    const alignedStart = snapSecToBar(
+      Math.max(introStart, firstVocalSec - estMixDurationSec * 0.72),
+      barOff,
+      bpm,
+      introStart,
+      dur - 5
+    );
+    pushIn(alignedStart, 'vocal-handover-cue', false, 0.36);
+  }
+
+  if (cleanLoopCueSec !== null) {
+    pushIn(cleanLoopCueSec, 'vocal-free-bar', false, 0.32);
+  }
+
   pushIn(mixInCue, 'groove-cue', false, 0.25);
   if (Math.abs(introStart - mixInCue) > 1.0) {
-    pushIn(introStart, 'intro-beat1', false, inTrack.hasVocalIntro ? 0.14 : 0.2);
+    pushIn(introStart, 'intro-beat1', false, inTrack.hasVocalIntro ? 0.14 : 0.22);
   }
 
   const dropTargets =
@@ -412,34 +496,11 @@ function generateInCandidates(
         ];
   for (const drop of dropTargets) {
     if (drop > introStart + barSec && drop < dur * 0.55) {
-      const leadBars = isManual ? 1 : 2;
-      const leadCue = snapSecToBar(drop - barSec * leadBars, barOff, bpm, introStart, dur - 5);
+      const leadBars = isManual ? 2 : 8;
+      const leadCue = snapSecToBar(Math.max(introStart, drop - barSec * leadBars), barOff, bpm, introStart, dur - 5);
       if (durationMode !== 'fiesta-rapida') {
-        pushIn(leadCue, 'pre-drop-lead', true, 0.28);
+        pushIn(leadCue, 'pre-drop-lead', true, 0.26);
       }
-      pushIn(snapSecToBar(drop, barOff, bpm, introStart, dur - 5), 'direct-drop', true, 0.22);
-    }
-  }
-
-  // Scan first 35% for lowest-vocal instrumental Beat-1 bar
-  if (inTrack.vocalCurve && inTrack.vocalCurve.length >= 4 && inTrack.frameStepSec) {
-    const step = inTrack.frameStepSec;
-    const maxScanSec = Math.min(dur * 0.35, 42);
-    let bestVocalFreeSec = mixInCue;
-    let lowestVocal = 999;
-    let k = Math.max(0, Math.ceil((introStart - barOff) / barSec));
-    while (true) {
-      const t = barOff + k * barSec;
-      if (t > maxScanSec || t > dur - 6) break;
-      const v = sampleCurveWindow(inTrack.vocalCurve, step, t, barSec * 2, 0.5);
-      if (v < lowestVocal - 0.04) {
-        lowestVocal = v;
-        bestVocalFreeSec = t;
-      }
-      k++;
-    }
-    if (lowestVocal < 0.3) {
-      pushIn(bestVocalFreeSec, 'vocal-free-bar', false, 0.28);
     }
   }
 
@@ -447,11 +508,11 @@ function generateInCandidates(
 }
 
 /**
- * TransitionPlanner:
- * Evaluates all combinations of (outCue x inCue x 12 DJ MixTechniques),
- * applies the 0–100 Compatibility Scoring Matrix + critical veto rules,
- * enforces DJ tempo tiers (0-3%, 3-6%, 6-10%, >10%, 2:1 half/double),
- * and picks the single highest-quality transition plan for real audio.
+ * TransitionPlanner — Pure DJ Beat/Phrase/EQ Mixer (NO Automatic FX / Echo / Reverb / Filter Sweeps):
+ * - Evaluates all combinations of (outCue x inCue x pure continuous DJ MixTechniques)
+ * - Uses 8, 16, or 32 bars on full songs (proportionally scaled on <60s clips)
+ * - Coordinates B's rhythmic entry DURING A's chorus so vocal protagonist swaps cleanly as A's vocal ends
+ * - Resolves large BPM gaps (>10%) via 2:1 half/double sync, gradual bridges, or clean phrase/loop EQ transitions without FX
  */
 export function planDjTransition(options: {
   outgoing: TrackCueAnalysisLike;
@@ -501,56 +562,44 @@ export function planDjTransition(options: {
     grooveCompatibility: grooveEval.compat,
   });
 
-  const { sync, beatSyncAllowed, tempoTransitionAllowed, tier: tempoTier, stretchQuality } = tempoEval;
-  const stretchDelta = Math.abs(1 - sync.ratio);
+  const { sync, beatSyncAllowed, tier: tempoTier, stretchQuality } = tempoEval;
+  const stretchDelta = sync.compatible ? Math.abs(1 - sync.ratio) : 0.25;
 
   const harmonicScore =
     outgoing.musicalKey && incoming.musicalKey
       ? evaluateHarmonicCompatibility(outgoing.musicalKey, incoming.musicalKey)
       : 0.55;
 
-  const outCandidates = generateOutCandidates(outgoing, currentTimeSec, durationMode, isManual);
-  const inCandidates = generateInCandidates(incoming, durationMode, isManual);
-
   const outDur = Math.max(8, outgoing.durationSec || 180);
   const inDur = Math.max(8, incoming.durationSec || 180);
   const outStep = outgoing.frameStepSec || 0.5;
   const inStep = incoming.frameStepSec || 0.5;
 
-  // All 12 explicit DJ mix techniques filtered by physical tempo capability
+  const estBarSec = (60 / Math.max(55, effOutBpm)) * 4;
+  const estNominalBars =
+    outDur < 45 || inDur < 45
+      ? 2
+      : outDur < 85 || inDur < 85
+      ? 8
+      : tempoTier === '0-3%' && grooveEval.maxOverlapBars >= 16
+      ? 16
+      : 8;
+  const estMixSec = estNominalBars * estBarSec;
+
+  const outCandidates = generateOutCandidates(outgoing, currentTimeSec, durationMode, estMixSec, isManual);
+  const inCandidates = generateInCandidates(incoming, durationMode, estMixSec, isManual);
+
+  // Pure beatmatched / EQ / loop techniques ONLY (zero Echo Out / Delay / Reverb / Filter Sweep)
   const techniques: MixTechnique[] = beatSyncAllowed
     ? [
         'long-blend',
         'bass-swap',
         'vocal-mix',
+        'loop-mix',
         'short-blend',
-        'filter-sweep',
-        'loop-mix',
-        'drop-mix',
         ...(tempoTier === 'half-double-2:1' ? (['half-double-time'] as MixTechnique[]) : []),
-        'breakdown-transition',
-        'delay-transition',
-        'echo-out',
       ]
-    : tempoTransitionAllowed
-    ? [
-        'echo-out',
-        'delay-transition',
-        'breakdown-transition',
-        'filter-sweep',
-        'drop-mix',
-        'loop-mix',
-        'clean-cut',
-      ]
-    : [
-        'echo-out',
-        'delay-transition',
-        'breakdown-transition',
-        'drop-mix',
-        'filter-sweep',
-        'clean-cut',
-        'loop-mix',
-      ];
+    : ['short-blend', 'loop-mix', 'vocal-mix', 'bass-swap'];
 
   let bestPlan: DjTransitionPlan | null = null;
 
@@ -563,91 +612,120 @@ export function planDjTransition(options: {
           ? 0.5 * (effOutBpm + (sync.effectiveIncomingBpm || effOutBpm))
           : effOutBpm;
         const barSec = (60 / Math.max(55, meanBpm)) * 4;
-        const fastMult = meanBpm >= 142 ? 2 : 1;
 
-        let desiredBars = 4 * fastMult;
-        if (tech === 'clean-cut') desiredBars = 1;
-        else if (tech === 'drop-mix' || tech === 'echo-out') desiredBars = 2 * fastMult;
-        else if (tech === 'delay-transition' || tech === 'breakdown-transition') desiredBars = 3 * fastMult;
-        else if (tech === 'filter-sweep' || tech === 'short-blend' || tech === 'loop-mix') desiredBars = 4 * fastMult;
-        else if (tech === 'bass-swap' || tech === 'vocal-mix' || tech === 'half-double-time') desiredBars = 6 * fastMult;
-        else if (tech === 'long-blend') desiredBars = (tempoTier === '0-3%' ? 12 : 8) * fastMult;
+        // Enforce 8, 16, or 32 musical bars on full songs (scaled safely on short clips <85s)
+        let desiredBars = 16;
+        if (outDur < 45 || inDur < 45) {
+          desiredBars = tech === 'short-blend' ? 2 : 4;
+        } else if (outDur < 85 || inDur < 85) {
+          desiredBars = tech === 'long-blend' ? 8 : 4;
+        } else {
+          if (tech === 'long-blend') {
+            desiredBars =
+              tempoTier === '0-3%' &&
+              grooveEval.maxOverlapBars >= 32 &&
+              harmonicScore >= 0.72 &&
+              !inC.isVocalIntro
+                ? 32
+                : 16;
+          } else if (
+            tech === 'bass-swap' ||
+            tech === 'vocal-mix' ||
+            tech === 'half-double-time' ||
+            tech === 'loop-mix'
+          ) {
+            desiredBars =
+              tempoTier === '6-10%' || tempoTier === '>10%' || grooveEval.maxOverlapBars <= 8
+                ? 8
+                : 16;
+          } else {
+            // short-blend
+            desiredBars = 8;
+          }
+        }
 
-        if (isManual && desiredBars > 2 * fastMult) desiredBars = 2 * fastMult;
-        desiredBars = Math.min(desiredBars, Math.max(2, grooveEval.maxOverlapBars * fastMult));
-        desiredBars = Math.min(desiredBars, Math.max(2, tempoEval.recommendedMaxBars * fastMult));
-        if (outDur < 36 || inDur < 36) desiredBars = Math.min(desiredBars, 2);
+        if (isManual) {
+          desiredBars = outDur < 45 || inDur < 45 ? 2 : 8;
+        }
+        desiredBars = Math.min(desiredBars, Math.max(2, grooveEval.maxOverlapBars));
 
-        const maxBarsFit = Math.max(1, Math.floor((Math.min(remainingOutSec, remainingInSec) * 0.85) / barSec));
-        const durationBars = Math.max(1, Math.min(desiredBars, maxBarsFit));
+        const maxBarsFit = Math.max(
+          1,
+          Math.floor((Math.min(remainingOutSec, remainingInSec) * 0.88) / barSec)
+        );
+        // Snap downward cleanly toward valid club bar sizes (32, 16, 8, or 4/2 on short tracks)
+        let durationBars = Math.min(desiredBars, maxBarsFit);
+        if (durationBars >= 32) durationBars = 32;
+        else if (durationBars >= 16) durationBars = 16;
+        else if (durationBars >= 8) durationBars = 8;
+        else if (durationBars >= 4) durationBars = 4;
+        else durationBars = Math.max(1, durationBars);
+
         const durationSec = Number(Math.max(1.5, durationBars * barSec).toFixed(2));
 
-        // Sample overlap curves across planned overlap duration
         const outVocal = sampleCurveWindow(outgoing.vocalCurve, outStep, outC.sec, durationSec, 0.35);
         const inVocal = sampleCurveWindow(incoming.vocalCurve, inStep, inC.sec, durationSec, 0.35);
         const vocalCollision = Number((outVocal * inVocal).toFixed(3));
 
         const outBass = sampleCurveWindow(outgoing.bassCurve, outStep, outC.sec, durationSec, 0.55);
         const inBass = sampleCurveWindow(incoming.bassCurve, inStep, inC.sec, durationSec, 0.55);
-        const hasBassIsolation =
-          tech === 'bass-swap' ||
-          tech === 'long-blend' ||
-          tech === 'short-blend' ||
-          tech === 'echo-out' ||
-          tech === 'delay-transition' ||
-          tech === 'filter-sweep' ||
-          tech === 'breakdown-transition' ||
-          tech === 'drop-mix' ||
-          tech === 'clean-cut';
-        const lowEndClash = hasBassIsolation ? outBass * inBass * 0.16 : outBass * inBass * grooveEval.clashRisk;
+        const lowEndClash = outBass * inBass * 0.14; // SmartEQ always attenuates incoming bass -24dB -> swaps cleanly
 
         const outEnergy = sampleCurveWindow(outgoing.energyCurve, outStep, outC.sec, durationSec, 0.7);
         const inEnergy = sampleCurveWindow(incoming.energyCurve, inStep, inC.sec, durationSec, 0.7);
         const energyContinuity = 1 - Math.min(1, Math.abs(outEnergy - inEnergy));
 
-        // Vocal protection & Stem vocal ducking decision
-        let stemDuckTarget: StemDuckTarget = 'none';
-        const isImmediateCutOrFx = tech === 'clean-cut' || tech === 'echo-out' || tech === 'drop-mix' || tech === 'delay-transition';
-        if ((vocalCollision >= 0.12 || inC.isVocalIntro) && !isImmediateCutOrFx) {
-          stemDuckTarget = outVocal >= inVocal ? 'outgoing' : 'incoming';
-        }
-        const effectiveVocalPenalty =
-          stemDuckTarget !== 'none' || tech === 'vocal-mix' || isImmediateCutOrFx
-            ? vocalCollision * 0.22
-            : vocalCollision * 1.35;
+        // Vocal collision protection: NEVER duck outgoing Song A while A is still singing its chorus!
+        // Instead isolate/duck incoming Song B vocals until Bar 13 vocal handover, or loop B's clean instrumental groove.
+        const earlyInVocal =
+          inC.isVocalIntro ||
+          inVocal >= 0.28 ||
+          (inC.firstVocalSec !== null && inC.firstVocalSec - inC.sec < durationSec * 0.55);
 
-        // Critical veto checks (even high average score cannot justify severe desync or mud)
-        const vetoReasons: string[] = [];
-        if (tempoTier === '>10%' && tech !== 'echo-out' && tech !== 'delay-transition' && tech !== 'breakdown-transition' && tech !== 'drop-mix' && tech !== 'clean-cut' && tech !== 'filter-sweep') {
-          vetoReasons.push('Diferencia BPM >10% incompatible con mezcla rítmica larga');
+        let stemDuckTarget: StemDuckTarget = 'none';
+        if (vocalCollision >= 0.1 || earlyInVocal) {
+          stemDuckTarget = 'incoming';
         }
-        if (vocalCollision >= 0.34 && stemDuckTarget === 'none' && !isImmediateCutOrFx) {
+
+        const useInLoop =
+          (inC.isVocalIntro ||
+            (inC.firstVocalSec !== null && inC.firstVocalSec - inC.sec < barSec * 4)) &&
+          inC.cleanLoopCueSec !== null &&
+          (tech === 'loop-mix' || tech === 'vocal-mix' || beatSyncAllowed) &&
+          durationBars >= 4;
+
+        const effectiveVocalPenalty =
+          stemDuckTarget === 'incoming' || useInLoop
+            ? vocalCollision * 0.18
+            : vocalCollision * 1.25;
+
+        const vetoReasons: string[] = [];
+        if (tempoTier === '>10%' && tech !== 'short-blend' && tech !== 'loop-mix') {
+          vetoReasons.push('Diferencia BPM >10%: evitando estiramiento prolongado mediante mezcla limpia de 8 compases');
+        }
+        if (vocalCollision >= 0.38 && stemDuckTarget === 'none' && !useInLoop) {
           vetoReasons.push('Colisión severa de voces principales');
         }
-        if (minConf < 0.34 && (tech === 'long-blend' || tech === 'bass-swap' || tech === 'half-double-time')) {
-          vetoReasons.push('Confianza rítmica insuficiente para mezcla beatmatched');
-        }
-        if (inC.isVocalIntro && durationBars >= 6 && tech === 'long-blend') {
-          vetoReasons.push('Entrada directa con voz: acortando solapamiento o aplicando transición limpia');
+        if (minConf < 0.34 && tech === 'long-blend') {
+          vetoReasons.push('Confianza rítmica insuficiente para mezcla larga de 32 compases');
         }
 
-        // 0–100 Explicit Musical Compatibility Score for this pair + context
         const tempoScore =
           tempoTier === '0-3%'
             ? 100
             : tempoTier === '3-6%'
-            ? 84
+            ? 86
             : tempoTier === 'half-double-2:1'
-            ? 80
+            ? 82
             : tempoTier === '6-10%'
             ? beatSyncAllowed
-              ? 68
-              : 46
-            : 28;
+              ? 70
+              : 52
+            : 38;
         const rhythmGrooveScore = grooveEval.compat * 100;
         const harmonicPct = harmonicScore * 100;
-        const vocalCleanPct = Math.max(0, 100 - effectiveVocalPenalty * 140);
-        const phraseFitPct = (outC.isBreakOrOutro ? 92 : 80) * 0.5 + energyContinuity * 100 * 0.5;
+        const vocalCleanPct = Math.max(0, 100 - effectiveVocalPenalty * 130);
+        const phraseFitPct = (outC.label.includes('chorus') || outC.isBreakOrOutro ? 94 : 82) * 0.5 + energyContinuity * 100 * 0.5;
 
         let rawCompatScore =
           tempoScore * 0.32 +
@@ -656,13 +734,10 @@ export function planDjTransition(options: {
           vocalCleanPct * 0.16 +
           phraseFitPct * 0.12;
         if (vetoReasons.length > 0) {
-          rawCompatScore = Math.min(rawCompatScore, 52 - vetoReasons.length * 8);
+          rawCompatScore = Math.min(rawCompatScore, 56 - vetoReasons.length * 7);
         }
         const compatibilityScore = Math.max(0, Math.min(100, Math.round(rawCompatScore)));
 
-        // Evaluate fitness of each specific technique against 0..100 compatibility band
-        const isOrganicLatin =
-          outgoing.grooveProfile === 'latin-perc' || incoming.grooveProfile === 'latin-perc';
         const bothFourOnFloor =
           outgoing.grooveProfile === 'four-on-floor' && incoming.grooveProfile === 'four-on-floor';
 
@@ -671,97 +746,53 @@ export function planDjTransition(options: {
           case 'long-blend':
             techFit =
               beatSyncAllowed &&
-              compatibilityScore >= 82 &&
+              compatibilityScore >= 80 &&
               tempoTier === '0-3%' &&
               !inC.isVocalIntro &&
-              grooveEval.maxOverlapBars >= 8
-                ? 0.96 + (harmonicScore >= 0.85 ? 0.08 : 0)
-                : beatSyncAllowed && compatibilityScore >= 75 && !inC.isVocalIntro
-                ? 0.82
+              grooveEval.maxOverlapBars >= 16
+                ? 0.96 + (harmonicScore >= 0.8 ? 0.08 : 0)
                 : -2;
-            break;
-          case 'short-blend':
-            techFit = beatSyncAllowed
-              ? 0.81 +
-                (tempoTier === '6-10%' || grooveEval.maxOverlapBars <= 4 || inC.isVocalIntro ? 0.14 : 0) -
-                stretchDelta * 1.4
-              : -2;
             break;
           case 'bass-swap':
             techFit = beatSyncAllowed
-              ? 0.84 +
-                (bothFourOnFloor && outBass * inBass > 0.32 ? 0.14 : 0) +
-                (inC.isDropTarget && !isOrganicLatin ? 0.1 : 0) -
-                stretchDelta * 1.3
-              : -2;
+              ? 0.92 +
+                (bothFourOnFloor ? 0.08 : 0.04) -
+                stretchDelta * 1.1
+              : 0.58;
             break;
           case 'vocal-mix':
             techFit = beatSyncAllowed
-              ? vocalCollision >= 0.12 || inC.isVocalIntro
-                ? 0.96 + Math.min(0.14, vocalCollision * 0.4)
-                : harmonicScore >= 0.85
-                ? 0.82
-                : 0.58
-              : -2;
+              ? vocalCollision >= 0.1 || earlyInVocal
+                ? 0.97 + Math.min(0.1, vocalCollision * 0.35)
+                : harmonicScore >= 0.8
+                ? 0.84
+                : 0.64
+              : earlyInVocal
+              ? 0.72
+              : 0.5;
             break;
           case 'half-double-time':
             techFit =
               beatSyncAllowed && tempoTier === 'half-double-2:1'
-                ? 0.98 + (grooveEval.compat >= 0.65 ? 0.06 : 0)
+                ? 0.99 + (grooveEval.compat >= 0.65 ? 0.05 : 0)
                 : -2;
             break;
           case 'loop-mix':
-            techFit =
-              remainingOutSec < barSec * 4.5 ||
-              (inC.label === 'vocal-free-bar' && vocalCollision < 0.12)
-                ? 0.89
-                : 0.6;
-            break;
-          case 'breakdown-transition':
-            techFit =
-              outC.isBreakOrOutro || outC.label.includes('break') || (!beatSyncAllowed && outEnergy < 0.68)
-                ? !beatSyncAllowed
-                  ? 0.95
-                  : 0.83
-                : 0.58;
-            break;
-          case 'filter-sweep':
-            techFit =
-              beatSyncAllowed && isOrganicLatin
-                ? 0.9
-                : outC.isBreakOrOutro || grooveEval.clashRisk < 0.58
-                ? 0.82
-                : 0.62;
-            break;
-          case 'delay-transition':
-            techFit = !beatSyncAllowed
-              ? 0.86 + (outVocal > 0.2 ? 0.08 : 0)
-              : grooveEval.clashRisk >= 0.55
-              ? 0.78
-              : 0.56;
-            break;
-          case 'echo-out':
-            techFit = !beatSyncAllowed
-              ? 0.94 + (outVocal > 0.22 ? 0.08 : 0) + grooveEval.clashRisk * 0.12
-              : grooveEval.clashRisk >= 0.65
-              ? 0.84
-              : 0.6;
-            break;
-          case 'drop-mix':
-            techFit = inC.isDropTarget
+            techFit = useInLoop || remainingOutSec < barSec * 8
               ? !beatSyncAllowed
-                ? 0.99 + (inC.label === 'direct-drop' ? 0.05 : 0)
-                : 0.86
-              : 0.54;
-            break;
-          case 'clean-cut':
-            techFit =
-              !beatSyncAllowed &&
-              inEnergy >= 0.7 &&
-              (inC.isDropTarget || outVocal < 0.2) &&
-              Math.abs(effOutBpm - inBaseBpm) / Math.max(60, effOutBpm) > 0.24
                 ? 0.88
-                : 0.45;
+                : 0.91
+              : 0.62;
+            break;
+          case 'short-blend':
+            techFit = !beatSyncAllowed
+              ? 0.96 + (outC.isBreakOrOutro ? 0.06 : 0)
+              : tempoTier === '6-10%' || grooveEval.maxOverlapBars <= 8
+              ? 0.91
+              : 0.72;
+            break;
+          default:
+            techFit = -2;
             break;
         }
 
@@ -776,39 +807,28 @@ export function planDjTransition(options: {
           stretchQuality * 0.38 +
           energyContinuity * 0.26 -
           effectiveVocalPenalty * 1.15 -
-          lowEndClash * 0.65 -
+          lowEndClash * 0.5 -
           vetoReasons.length * 0.5;
 
         if (!bestPlan || score > bestPlan.qualityScore) {
-          const useEchoOut =
-            tech === 'echo-out' ||
-            tech === 'delay-transition' ||
-            (!beatSyncAllowed && tech === 'clean-cut' && outVocal > 0.3);
-          const useReverbTail =
-            tech === 'echo-out' ||
-            tech === 'breakdown-transition' ||
-            tech === 'delay-transition' ||
-            tech === 'filter-sweep';
-          const useOutLoop =
-            tech === 'loop-mix' ||
-            (!beatSyncAllowed && remainingOutSec < 6.5 && tech === 'breakdown-transition');
-
+          const useOutLoop = remainingOutSec < durationSec * 0.92 && outDur >= 40;
           const startRatio = beatSyncAllowed ? sync.ratio : 1;
 
           const reasonParts = [
             tech.toUpperCase(),
+            `${durationBars}c`,
             `score=${compatibilityScore}/100`,
             beatSyncAllowed
               ? `sync ${sync.ratio.toFixed(3)}x (${tempoTier})`
-              : `cambio natural ${Math.round(effOutBpm)}→${Math.round(inBaseBpm)} BPM`,
+              : `frase limpia ${Math.round(effOutBpm)}→${Math.round(inBaseBpm)} BPM`,
             `${outC.label}→${inC.label}`,
-            stemDuckTarget !== 'none' ? `stem-${stemDuckTarget}` : null,
-            `camelot=${Math.round(harmonicScore * 100)}%`,
+            stemDuckTarget === 'incoming' ? 'stem-inst-in' : null,
+            useInLoop ? 'loop-in' : null,
           ].filter(Boolean);
 
           bestPlan = {
             technique: tech,
-            fallbackTechnique: useEchoOut ? 'filter-sweep' : 'echo-out',
+            fallbackTechnique: 'short-blend',
             durationMode,
             tempoTier,
             compatibilityScore,
@@ -821,11 +841,14 @@ export function planDjTransition(options: {
             beatSyncAllowed,
             startRatio,
             endRatio: 1,
-            useEchoOut,
-            useReverbTail,
-            echoBeats: effOutBpm >= 120 ? 0.75 : 0.5,
+            useEchoOut: false,
+            useReverbTail: false,
+            echoBeats: 0.5,
             useOutLoop,
-            outLoopBeats: durationBars >= 4 ? 4 : 2,
+            outLoopBeats: 4,
+            useInLoop,
+            inLoopBeats: 4,
+            inLoopCueSec: inC.cleanLoopCueSec ?? inC.sec,
             stemDuckTarget,
             harmonicScore: Number(harmonicScore.toFixed(3)),
             vocalCollisionScore: vocalCollision,
@@ -842,33 +865,37 @@ export function planDjTransition(options: {
   if (bestPlan) return bestPlan;
 
   const safeBarSec = (60 / Math.max(60, effOutBpm)) * 4;
+  const fallbackBars = outDur < 45 || inDur < 45 ? 2 : 8;
   return {
-    technique: 'echo-out',
-    fallbackTechnique: 'filter-sweep',
+    technique: 'short-blend',
+    fallbackTechnique: 'short-blend',
     durationMode,
     tempoTier,
-    compatibilityScore: 38,
+    compatibilityScore: 46,
     vetoReasons: [],
-    outCueSec: Number(Math.max(currentTimeSec, outDur - Math.max(6, safeBarSec * 2)).toFixed(3)),
+    outCueSec: Number(Math.max(currentTimeSec, outDur - Math.max(6, safeBarSec * fallbackBars)).toFixed(3)),
     inCueSec: incoming.mixInCueSec ?? incoming.introStartSec ?? 0,
-    durationBars: 2,
-    durationSec: Number((safeBarSec * 2).toFixed(2)),
+    durationBars: fallbackBars,
+    durationSec: Number((safeBarSec * fallbackBars).toFixed(2)),
     sync,
     beatSyncAllowed: false,
     startRatio: 1,
     endRatio: 1,
-    useEchoOut: true,
-    useReverbTail: true,
-    echoBeats: 0.75,
+    useEchoOut: false,
+    useReverbTail: false,
+    echoBeats: 0.5,
     useOutLoop: false,
     outLoopBeats: 4,
+    useInLoop: false,
+    inLoopBeats: 4,
+    inLoopCueSec: incoming.mixInCueSec ?? incoming.introStartSec ?? 0,
     stemDuckTarget: 'none',
     harmonicScore: Number(harmonicScore.toFixed(3)),
     vocalCollisionScore: 0,
     grooveCompatibility: grooveEval.compat,
     qualityScore: 0.5,
-    maxAllowedOverlapBars: 2,
-    reason: `ECHO-OUT seguro · ${Math.round(effOutBpm)}→${Math.round(inBaseBpm)} BPM`,
+    maxAllowedOverlapBars: 8,
+    reason: `SHORT-BLEND limpio · ${fallbackBars}c · ${Math.round(effOutBpm)}→${Math.round(inBaseBpm)} BPM`,
   };
 }
 

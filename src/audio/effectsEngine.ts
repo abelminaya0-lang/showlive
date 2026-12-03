@@ -69,52 +69,24 @@ export function computeTransitionFxFrame(options: {
   liveOutBpm: number;
   echoBeats: 0.5 | 0.75;
 }): { echo: EchoFxState; reverb: ReverbFxState } {
-  const { t, technique, useEchoOut, useReverbTail, liveOutBpm, echoBeats } = options;
-
-  const echoActiveNow =
-    useEchoOut || technique === 'echo-out' || technique === 'delay-transition';
-
-  let echo: EchoFxState;
-  if (echoActiveNow && t >= 0.06 && t < 0.98) {
-    const echoFade = t < 0.44 ? 1 : Math.max(0, 1 - (t - 0.44) / 0.54);
-    const delayMult = technique === 'delay-transition' ? 0.5 : echoBeats;
-    echo = {
-      active: true,
-      bpm: liveOutBpm,
-      echoBeats: delayMult,
-      sendLevel: t < 0.42 ? 0.9 : 0.0,
-      wetLevel: Number((0.78 * echoFade).toFixed(3)),
-      feedback: t < 0.65 ? 0.46 : 0.34,
-    };
-  } else {
-    echo = {
+  const { liveOutBpm, echoBeats } = options;
+  // AutoMix runs pure beatmatched EQ & crossfader mixing with zero automatic Echo, Delay, or Reverb FX.
+  // Manual Echo/Reverb methods on AudioEngine remain intact for user-triggered controls.
+  return {
+    echo: {
       active: false,
       bpm: liveOutBpm,
       echoBeats,
       sendLevel: 0,
       wetLevel: 0,
       feedback: 0,
-    };
-  }
-
-  const reverbActive =
-    (useReverbTail || technique === 'breakdown-transition' || technique === 'echo-out') &&
-    t >= 0.1 &&
-    t < 0.98;
-  let reverb: ReverbFxState;
-  if (reverbActive) {
-    const revFade = t < 0.48 ? 1 : Math.max(0, 1 - (t - 0.48) / 0.5);
-    const peakWet = technique === 'breakdown-transition' ? 0.44 : 0.3;
-    reverb = {
-      active: true,
-      sendLevel: t < 0.45 ? 0.55 : 0.0,
-      wetLevel: Number((peakWet * revFade).toFixed(3)),
-    };
-  } else {
-    reverb = { active: false, sendLevel: 0, wetLevel: 0 };
-  }
-
-  return { echo, reverb };
+    },
+    reverb: {
+      active: false,
+      sendLevel: 0,
+      wetLevel: 0,
+    },
+  };
 }
 
 export const EffectsEngine = {

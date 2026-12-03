@@ -54,7 +54,7 @@ export function evaluateLivePlaybackHealth(
     sustainedDriftMs += sample.dtSec * 1000;
     if (sustainedDriftMs >= 650 && !autoCorrectedToFallback) {
       autoCorrectedToFallback = true;
-      activeTechnique = 'echo-out';
+      activeTechnique = 'short-blend';
       triggeredSafetyFallback = true;
     }
   } else {
@@ -62,15 +62,15 @@ export function evaluateLivePlaybackHealth(
   }
 
   let headroomTrim = state.headroomTrim;
-  if (sample.limiterReductionDb < -3.5) {
-    headroomTrim = Math.max(0.74, Number((headroomTrim - 0.025).toFixed(3)));
-  } else if (sample.limiterReductionDb > -1.0 && headroomTrim < 1.0) {
+  if (sample.limiterReductionDb < -4.5) {
+    headroomTrim = Math.max(0.86, Number((headroomTrim - 0.015).toFixed(3)));
+  } else if (sample.limiterReductionDb > -1.2 && headroomTrim < 1.0) {
     headroomTrim = Math.min(1.0, Number((headroomTrim + 0.015).toFixed(3)));
   }
 
   const finalTrim =
     typeof sample.correlatedSumTrim === 'number'
-      ? Math.max(0.7, Math.min(1.0, Number((headroomTrim * sample.correlatedSumTrim).toFixed(3))))
+      ? Math.max(0.85, Math.min(1.0, Number((headroomTrim * sample.correlatedSumTrim).toFixed(3))))
       : headroomTrim;
 
   return {
