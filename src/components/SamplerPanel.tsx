@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   Edit2,
   Maximize2,
   Minimize2,
@@ -9,6 +10,7 @@ import {
   Square,
   Trash2,
   Volume2,
+  X,
 } from 'lucide-react';
 import { audioEngine } from '../audio/audioEngine';
 import { SamplerBank, SamplerPad, TriggerMode } from '../types/showlive';
@@ -18,7 +20,7 @@ interface SamplerPanelProps {
   activeBankId: string;
   onSelectBank: (id: string) => void;
   onCreateBank: () => void;
-  onRenameBank: () => void;
+  onRenameBank: (nextName: string) => void;
   onDeleteBank: () => void;
   triggerMode: TriggerMode;
   onChangeTriggerMode: (mode: TriggerMode) => void;
@@ -59,8 +61,14 @@ export const SamplerPanel: React.FC<SamplerPanelProps> = ({
   const [activePadIds, setActivePadIds] = useState<Set<number>>(new Set());
   const [loopingPadIds, setLoopingPadIds] = useState<Set<number>>(new Set());
   const [editMode, setEditMode] = useState(false);
+  const [renamingBank, setRenamingBank] = useState(false);
+  const [bankNameDraft, setBankNameDraft] = useState('');
   const [autoDuck, setAutoDuck] = useState(() => audioEngine.getAutoDuckEnabled());
   const activeBank = banks.find((b) => b.id === activeBankId) || banks[0];
+
+  useEffect(() => {
+    setRenamingBank(false);
+  }, [activeBankId]);
 
   const triggerModeRef = useRef(triggerMode);
   triggerModeRef.current = triggerMode;
@@ -363,42 +371,92 @@ export const SamplerPanel: React.FC<SamplerPanelProps> = ({
           {/* Bank selector + controls + Mode selector */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1">
-              <select
-                value={activeBank?.id || ''}
-                onChange={(e) => onSelectBank(e.target.value)}
-                className="px-2.5 py-1 rounded bg-[#0A0B0F] border border-white/15 text-xs font-bold text-white focus:outline-none focus:border-[#22D3EE]"
-              >
-                {banks.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
+              {renamingBank ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const trimmed = bankNameDraft.trim();
+                    if (trimmed) {
+                      onRenameBank(trimmed);
+                    }
+                    setRenamingBank(false);
+                  }}
+                  className="flex items-center gap-1"
+                >
+                  <input
+                    type="text"
+                    value={bankNameDraft}
+                    onChange={(e) => setBankNameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        setRenamingBank(false);
+                      }
+                    }}
+                    autoFocus
+                    maxLength={32}
+                    placeholder="Nombre del banco"
+                    aria-label="Nuevo nombre del banco de samplers"
+                    className="w-36 px-2 py-1 rounded bg-[#0A0B0F] border border-[#FACC15]/70 text-xs font-bold text-white focus:outline-none focus:border-[#22D3EE]"
+                  />
+                  <button
+                    type="submit"
+                    className="p-1.5 rounded bg-[#22D3EE]/20 hover:bg-[#22D3EE]/35 border border-[#22D3EE]/60 text-[#22D3EE] cursor-pointer"
+                    title="Guardar nombre"
+                  >
+                    <Check className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRenamingBank(false)}
+                    className="p-1.5 rounded bg-[#0A0B0F] hover:bg-[#181B25] border border-white/15 text-slate-300 cursor-pointer"
+                    title="Cancelar"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </form>
+              ) : (
+                <>
+                  <select
+                    value={activeBank?.id || ''}
+                    onChange={(e) => onSelectBank(e.target.value)}
+                    className="px-2.5 py-1 rounded bg-[#0A0B0F] border border-white/15 text-xs font-bold text-white focus:outline-none focus:border-[#22D3EE]"
+                  >
+                    {banks.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
 
-              <button
-                type="button"
-                onClick={onCreateBank}
-                className="p-1.5 rounded bg-[#0A0B0F] hover:bg-[#181B25] border border-white/15 hover:border-[#22D3EE]/60 text-[#22D3EE] cursor-pointer"
-                title="Nuevo Banco de Samplers"
-              >
-                <Plus className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={onRenameBank}
-                className="p-1.5 rounded bg-[#0A0B0F] hover:bg-[#181B25] border border-white/15 hover:border-[#FACC15]/60 text-[#FACC15] cursor-pointer"
-                title="Renombrar Banco"
-              >
-                <Edit2 className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={onDeleteBank}
-                className="p-1.5 rounded bg-[#0A0B0F] hover:bg-red-600/25 border border-white/15 text-slate-300 hover:text-red-400 cursor-pointer"
-                title="Eliminar Banco"
-              >
-                <Trash2 className="w-3 h-3" />
-              </button>
+                  <button
+                    type="button"
+                    onClick={onCreateBank}
+                    className="p-1.5 rounded bg-[#0A0B0F] hover:bg-[#181B25] border border-white/15 hover:border-[#22D3EE]/60 text-[#22D3EE] cursor-pointer"
+                    title="Nuevo Banco de Samplers"
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBankNameDraft(activeBank?.name || '');
+                      setRenamingBank(true);
+                    }}
+                    className="p-1.5 rounded bg-[#0A0B0F] hover:bg-[#181B25] border border-white/15 hover:border-[#FACC15]/60 text-[#FACC15] cursor-pointer"
+                    title="Renombrar Banco"
+                  >
+                    <Edit2 className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onDeleteBank}
+                    className="p-1.5 rounded bg-[#0A0B0F] hover:bg-red-600/25 border border-white/15 text-slate-300 hover:text-red-400 cursor-pointer"
+                    title="Eliminar Banco"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </>
+              )}
             </div>
 
             <div className="flex items-center gap-1.5 flex-wrap">

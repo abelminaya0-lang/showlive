@@ -72,6 +72,19 @@ import { BeatSyncEngine } from './audio/beatSyncEngine';
 import { QueueManager } from './audio/queueManager';
 import { TransitionPlanner } from './audio/transitionPlanner';
 
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  loader: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    try {
+      return await loader();
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      return await loader();
+    }
+  });
+}
+
 const loadDeckPanel = () => import('./components/DeckPanel');
 const loadDualWaveformStrip = () => import('./components/DualWaveformStrip');
 const loadMixerPanel = () => import('./components/MixerPanel');
@@ -82,22 +95,22 @@ const loadModals = () => import('./components/Modals');
 const loadAdminDashboard = () => import('./components/AdminDashboardView');
 const loadLoginView = () => import('./components/LoginView');
 
-const DeckPanel = lazy(() => loadDeckPanel().then((m) => ({ default: m.DeckPanel })));
-const DualWaveformStrip = lazy(() =>
+const DeckPanel = lazyWithRetry(() => loadDeckPanel().then((m) => ({ default: m.DeckPanel })));
+const DualWaveformStrip = lazyWithRetry(() =>
   loadDualWaveformStrip().then((m) => ({ default: m.DualWaveformStrip }))
 );
-const MixerPanel = lazy(() => loadMixerPanel().then((m) => ({ default: m.MixerPanel })));
-const LibraryPanel = lazy(() => loadLibraryPanel().then((m) => ({ default: m.LibraryPanel })));
-const SamplerPanel = lazy(() => loadSamplerPanel().then((m) => ({ default: m.SamplerPanel })));
-const TopBar = lazy(() => loadTopBar().then((m) => ({ default: m.TopBar })));
-const AiLyricsModal = lazy(() => loadModals().then((m) => ({ default: m.AiLyricsModal })));
-const AiModelModal = lazy(() => loadModals().then((m) => ({ default: m.AiModelModal })));
-const PadEditorModal = lazy(() => loadModals().then((m) => ({ default: m.PadEditorModal })));
-const StemSeparatorModal = lazy(() => loadModals().then((m) => ({ default: m.StemSeparatorModal })));
-const AdminDashboardView = lazy(() =>
+const MixerPanel = lazyWithRetry(() => loadMixerPanel().then((m) => ({ default: m.MixerPanel })));
+const LibraryPanel = lazyWithRetry(() => loadLibraryPanel().then((m) => ({ default: m.LibraryPanel })));
+const SamplerPanel = lazyWithRetry(() => loadSamplerPanel().then((m) => ({ default: m.SamplerPanel })));
+const TopBar = lazyWithRetry(() => loadTopBar().then((m) => ({ default: m.TopBar })));
+const AiLyricsModal = lazyWithRetry(() => loadModals().then((m) => ({ default: m.AiLyricsModal })));
+const AiModelModal = lazyWithRetry(() => loadModals().then((m) => ({ default: m.AiModelModal })));
+const PadEditorModal = lazyWithRetry(() => loadModals().then((m) => ({ default: m.PadEditorModal })));
+const StemSeparatorModal = lazyWithRetry(() => loadModals().then((m) => ({ default: m.StemSeparatorModal })));
+const AdminDashboardView = lazyWithRetry(() =>
   loadAdminDashboard().then((m) => ({ default: m.AdminDashboardView }))
 );
-const LoginView = lazy(() => loadLoginView().then((m) => ({ default: m.LoginView })));
+const LoginView = lazyWithRetry(() => loadLoginView().then((m) => ({ default: m.LoginView })));
 
 import {
   clearPersistedState,
@@ -4681,14 +4694,15 @@ export default function App() {
     showToast(`Banco creado: ${name}`);
   };
 
-  const handleRenameSamplerBank = () => {
+  const handleRenameSamplerBank = (nextName: string) => {
     const active = samplerBanks.find((b) => b.id === activeBankId);
     if (!active) return;
-    const nextName = window.prompt('Nuevo nombre del banco de samplers:', active.name);
-    if (!nextName || !nextName.trim()) return;
+    const cleanName = nextName.trim();
+    if (!cleanName) return;
     setSamplerBanks((prev) =>
-      prev.map((b) => (b.id === activeBankId ? { ...b, name: nextName.trim() } : b))
+      prev.map((b) => (b.id === activeBankId ? { ...b, name: cleanName } : b))
     );
+    showToast(`Banco renombrado: ${cleanName}`);
   };
 
   const handleDeleteSamplerBank = () => {
