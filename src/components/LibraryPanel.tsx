@@ -478,7 +478,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                         onSelectTab('local');
                         onSelectPlaylist(pl.id);
                       }}
-                      className="flex items-center gap-1.5 md:gap-2 min-w-0 flex-1 text-xs font-medium text-left cursor-pointer"
+                      className="flex items-center gap-1.5 md:gap-2 min-w-0 flex-1 text-[13px] font-semibold uppercase text-left cursor-pointer"
                     >
                       <Folder className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#FACC15]' : 'text-slate-400'}`} />
                       <span className="truncate max-w-[110px] md:max-w-none">{pl.name}</span>
@@ -681,7 +681,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                     AUTO DJ · {autoDjStatus.sourceLabel}
                   </span>
                   {autoDjStatus.nextTrackName && (
-                    <span className="text-slate-200 truncate max-w-[220px]">
+                    <span className="text-xs text-slate-200 truncate max-w-[240px] uppercase">
                       Sig: <strong>{autoDjStatus.nextTrackName}</strong>
                     </span>
                   )}
@@ -806,7 +806,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                   >
                     <div className="flex items-center justify-between gap-2 md:contents">
                       <div className="md:col-span-4 lg:col-span-6 xl:col-span-8 min-w-0 flex items-center gap-2 flex-1">
-                        <span className="text-xs sm:text-sm md:text-xs font-medium text-slate-100 truncate">
+                        <span className="text-sm sm:text-[15px] md:text-sm font-semibold uppercase text-slate-100 truncate">
                           {track.name}
                         </span>
                         {track.bpm && (
@@ -1067,7 +1067,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                         </span>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                            <span className="text-xs font-semibold text-slate-100 truncate">
+                            <span className="text-sm font-semibold uppercase text-slate-100 truncate">
                               {track.name}
                             </span>
                             {isDeckA && (
@@ -1563,7 +1563,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                           AUTO DJ · {autoDjStatus.sourceLabel}
                         </span>
                         {autoDjStatus.nextTrackName && (
-                          <span className="text-slate-200 truncate max-w-[210px]">
+                          <span className="text-xs text-slate-200 truncate max-w-[230px] uppercase">
                             Sig: <strong>{autoDjStatus.nextTrackName}</strong>
                           </span>
                         )}
@@ -1923,7 +1923,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                         <div className="min-w-0 flex items-center gap-2.5 flex-1">
                           <Music className="w-4 h-4 text-[#34D399] shrink-0" />
                           <div className="min-w-0 flex-1">
-                            <p className="text-xs font-medium text-slate-100 truncate">
+                            <p className="text-sm font-semibold uppercase text-slate-100 truncate">
                               {file.name}
                             </p>
                             <p className="text-[10px] text-slate-400 flex flex-wrap items-center gap-1.5">
