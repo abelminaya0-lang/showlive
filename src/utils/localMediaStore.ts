@@ -50,7 +50,7 @@ export function buildTrackAnalysisSignature(track: {
   durationSec?: number;
 }): string {
   const dur = Math.round((track.durationSec || 0) * 10) / 10;
-  return `v2:${track.name.trim().toLowerCase()}|${dur}|${track.id || ''}`;
+  return `v3:${track.name.trim().toLowerCase()}|${dur}|${track.id || ''}`;
 }
 
 export async function saveTrackAnalysisProfile(

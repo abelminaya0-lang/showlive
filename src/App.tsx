@@ -934,14 +934,14 @@ export default function App() {
               : analysis.detectedBpm || readyTrack.bpm,
           musicalKey: readyTrack.musicalKey || analysis.detectedKey,
           camelotCode: analysis.camelotCode,
-          introStartSec: readyTrack.introStartSec ?? analysis.introStartSec,
-          outroStartSec: readyTrack.outroStartSec ?? analysis.outroStartSec,
-          beatOffsetSec: readyTrack.beatOffsetSec ?? analysis.beatOffsetSec,
-          barOffsetSec: readyTrack.barOffsetSec ?? analysis.barOffsetSec,
-          coroStartSec: readyTrack.coroStartSec ?? analysis.coroStartSec,
-          coroMixOutSec: readyTrack.coroMixOutSec ?? analysis.coroMixOutSec,
-          coroDropInSec: readyTrack.coroDropInSec ?? analysis.coroDropInSec,
-          mixInCueSec: readyTrack.mixInCueSec ?? analysis.mixInCueSec,
+          introStartSec: analysis.introStartSec ?? readyTrack.introStartSec,
+          outroStartSec: analysis.outroStartSec ?? readyTrack.outroStartSec,
+          beatOffsetSec: analysis.beatOffsetSec ?? readyTrack.beatOffsetSec,
+          barOffsetSec: analysis.barOffsetSec ?? readyTrack.barOffsetSec,
+          coroStartSec: analysis.coroStartSec ?? readyTrack.coroStartSec,
+          coroMixOutSec: analysis.coroMixOutSec ?? readyTrack.coroMixOutSec,
+          coroDropInSec: analysis.coroDropInSec ?? readyTrack.coroDropInSec,
+          mixInCueSec: analysis.mixInCueSec ?? readyTrack.mixInCueSec,
           bpmConfidence: analysis.bpmConfidence,
           gridConfidence: analysis.gridConfidence,
           keyConfidence: analysis.keyConfidence,
@@ -1440,14 +1440,14 @@ export default function App() {
               bpm: calibratedBpm,
               musicalKey: ready.musicalKey || analysis.detectedKey,
               camelotCode: analysis.camelotCode,
-              introStartSec: ready.introStartSec ?? analysis.introStartSec,
-              outroStartSec: ready.outroStartSec ?? analysis.outroStartSec,
-              beatOffsetSec: ready.beatOffsetSec ?? analysis.beatOffsetSec,
-              barOffsetSec: ready.barOffsetSec ?? analysis.barOffsetSec,
-              coroStartSec: ready.coroStartSec ?? analysis.coroStartSec,
-              coroMixOutSec: ready.coroMixOutSec ?? analysis.coroMixOutSec,
-              coroDropInSec: ready.coroDropInSec ?? analysis.coroDropInSec,
-              mixInCueSec: ready.mixInCueSec ?? analysis.mixInCueSec,
+              introStartSec: analysis.introStartSec ?? ready.introStartSec,
+              outroStartSec: analysis.outroStartSec ?? ready.outroStartSec,
+              beatOffsetSec: analysis.beatOffsetSec ?? ready.beatOffsetSec,
+              barOffsetSec: analysis.barOffsetSec ?? ready.barOffsetSec,
+              coroStartSec: analysis.coroStartSec ?? ready.coroStartSec,
+              coroMixOutSec: analysis.coroMixOutSec ?? ready.coroMixOutSec,
+              coroDropInSec: analysis.coroDropInSec ?? ready.coroDropInSec,
+              mixInCueSec: analysis.mixInCueSec ?? ready.mixInCueSec,
               bpmConfidence: analysis.bpmConfidence,
               gridConfidence: analysis.gridConfidence,
               keyConfidence: analysis.keyConfidence,
@@ -1526,14 +1526,14 @@ export default function App() {
           isVideo,
           playlistIds: [],
           hasAiLyrics: false,
-          introStartSec: cachedMeta?.introStartSec ?? analysis?.introStartSec,
-          outroStartSec: cachedMeta?.outroStartSec ?? analysis?.outroStartSec,
-          beatOffsetSec: cachedMeta?.beatOffsetSec ?? analysis?.beatOffsetSec,
-          barOffsetSec: cachedMeta?.barOffsetSec ?? analysis?.barOffsetSec,
-          coroStartSec: cachedMeta?.coroStartSec ?? analysis?.coroStartSec,
-          coroMixOutSec: cachedMeta?.coroMixOutSec ?? analysis?.coroMixOutSec,
-          coroDropInSec: cachedMeta?.coroDropInSec ?? analysis?.coroDropInSec,
-          mixInCueSec: cachedMeta?.mixInCueSec ?? analysis?.mixInCueSec,
+          introStartSec: analysis?.introStartSec ?? cachedMeta?.introStartSec,
+          outroStartSec: analysis?.outroStartSec ?? cachedMeta?.outroStartSec,
+          beatOffsetSec: analysis?.beatOffsetSec ?? cachedMeta?.beatOffsetSec,
+          barOffsetSec: analysis?.barOffsetSec ?? cachedMeta?.barOffsetSec,
+          coroStartSec: analysis?.coroStartSec ?? cachedMeta?.coroStartSec,
+          coroMixOutSec: analysis?.coroMixOutSec ?? cachedMeta?.coroMixOutSec,
+          coroDropInSec: analysis?.coroDropInSec ?? cachedMeta?.coroDropInSec,
+          mixInCueSec: analysis?.mixInCueSec ?? cachedMeta?.mixInCueSec,
           bpmConfidence: analysis?.bpmConfidence,
           gridConfidence: analysis?.gridConfidence,
           keyConfidence: analysis?.keyConfidence,
@@ -1894,14 +1894,14 @@ export default function App() {
             bpm: nextBpm,
             musicalKey: prev.track.musicalKey || analysis.detectedKey,
             camelotCode: analysis.camelotCode ?? prev.track.camelotCode,
-            introStartSec: prev.track.introStartSec ?? analysis.introStartSec,
-            outroStartSec: prev.track.outroStartSec ?? analysis.outroStartSec,
-            beatOffsetSec: prev.track.beatOffsetSec ?? analysis.beatOffsetSec,
-            barOffsetSec: prev.track.barOffsetSec ?? analysis.barOffsetSec,
-            coroStartSec: prev.track.coroStartSec ?? analysis.coroStartSec,
-            coroMixOutSec: prev.track.coroMixOutSec ?? analysis.coroMixOutSec,
-            coroDropInSec: prev.track.coroDropInSec ?? analysis.coroDropInSec,
-            mixInCueSec: prev.track.mixInCueSec ?? analysis.mixInCueSec,
+            introStartSec: prev.track.sourceType === 'demo' ? (prev.track.introStartSec ?? analysis.introStartSec) : (analysis.introStartSec ?? prev.track.introStartSec),
+            outroStartSec: prev.track.sourceType === 'demo' ? (prev.track.outroStartSec ?? analysis.outroStartSec) : (analysis.outroStartSec ?? prev.track.outroStartSec),
+            beatOffsetSec: prev.track.sourceType === 'demo' ? (prev.track.beatOffsetSec ?? analysis.beatOffsetSec) : (analysis.beatOffsetSec ?? prev.track.beatOffsetSec),
+            barOffsetSec: prev.track.sourceType === 'demo' ? (prev.track.barOffsetSec ?? analysis.barOffsetSec) : (analysis.barOffsetSec ?? prev.track.barOffsetSec),
+            coroStartSec: prev.track.sourceType === 'demo' ? (prev.track.coroStartSec ?? analysis.coroStartSec) : (analysis.coroStartSec ?? prev.track.coroStartSec),
+            coroMixOutSec: prev.track.sourceType === 'demo' ? (prev.track.coroMixOutSec ?? analysis.coroMixOutSec) : (analysis.coroMixOutSec ?? prev.track.coroMixOutSec),
+            coroDropInSec: prev.track.sourceType === 'demo' ? (prev.track.coroDropInSec ?? analysis.coroDropInSec) : (analysis.coroDropInSec ?? prev.track.coroDropInSec),
+            mixInCueSec: prev.track.sourceType === 'demo' ? (prev.track.mixInCueSec ?? analysis.mixInCueSec) : (analysis.mixInCueSec ?? prev.track.mixInCueSec),
             bpmConfidence: analysis.bpmConfidence ?? prev.track.bpmConfidence,
             gridConfidence: analysis.gridConfidence ?? prev.track.gridConfidence,
             keyConfidence: analysis.keyConfidence ?? prev.track.keyConfidence,
@@ -1937,14 +1937,14 @@ export default function App() {
             bpm: nextBpm,
             musicalKey: t.musicalKey || analysis.detectedKey,
             camelotCode: analysis.camelotCode ?? t.camelotCode,
-            introStartSec: t.introStartSec ?? analysis.introStartSec,
-            outroStartSec: t.outroStartSec ?? analysis.outroStartSec,
-            beatOffsetSec: t.beatOffsetSec ?? analysis.beatOffsetSec,
-            barOffsetSec: t.barOffsetSec ?? analysis.barOffsetSec,
-            coroStartSec: t.coroStartSec ?? analysis.coroStartSec,
-            coroMixOutSec: t.coroMixOutSec ?? analysis.coroMixOutSec,
-            coroDropInSec: t.coroDropInSec ?? analysis.coroDropInSec,
-            mixInCueSec: t.mixInCueSec ?? analysis.mixInCueSec,
+            introStartSec: t.sourceType === 'demo' ? (t.introStartSec ?? analysis.introStartSec) : (analysis.introStartSec ?? t.introStartSec),
+            outroStartSec: t.sourceType === 'demo' ? (t.outroStartSec ?? analysis.outroStartSec) : (analysis.outroStartSec ?? t.outroStartSec),
+            beatOffsetSec: t.sourceType === 'demo' ? (t.beatOffsetSec ?? analysis.beatOffsetSec) : (analysis.beatOffsetSec ?? t.beatOffsetSec),
+            barOffsetSec: t.sourceType === 'demo' ? (t.barOffsetSec ?? analysis.barOffsetSec) : (analysis.barOffsetSec ?? t.barOffsetSec),
+            coroStartSec: t.sourceType === 'demo' ? (t.coroStartSec ?? analysis.coroStartSec) : (analysis.coroStartSec ?? t.coroStartSec),
+            coroMixOutSec: t.sourceType === 'demo' ? (t.coroMixOutSec ?? analysis.coroMixOutSec) : (analysis.coroMixOutSec ?? t.coroMixOutSec),
+            coroDropInSec: t.sourceType === 'demo' ? (t.coroDropInSec ?? analysis.coroDropInSec) : (analysis.coroDropInSec ?? t.coroDropInSec),
+            mixInCueSec: t.sourceType === 'demo' ? (t.mixInCueSec ?? analysis.mixInCueSec) : (analysis.mixInCueSec ?? t.mixInCueSec),
             bpmConfidence: analysis.bpmConfidence ?? t.bpmConfidence,
             gridConfidence: analysis.gridConfidence ?? t.gridConfidence,
             keyConfidence: analysis.keyConfidence ?? t.keyConfidence,
@@ -2001,14 +2001,14 @@ export default function App() {
                   bpm: t.sourceType === 'demo' ? t.bpm || analysis.detectedBpm : analysis.detectedBpm || t.bpm,
                   musicalKey: t.musicalKey || analysis.detectedKey,
                   camelotCode: analysis.camelotCode ?? t.camelotCode,
-                  introStartSec: t.introStartSec ?? analysis.introStartSec,
-                  outroStartSec: t.outroStartSec ?? analysis.outroStartSec,
-                  beatOffsetSec: t.beatOffsetSec ?? analysis.beatOffsetSec,
-                  barOffsetSec: t.barOffsetSec ?? analysis.barOffsetSec,
-                  coroStartSec: t.coroStartSec ?? analysis.coroStartSec,
-                  coroMixOutSec: t.coroMixOutSec ?? analysis.coroMixOutSec,
-                  coroDropInSec: t.coroDropInSec ?? analysis.coroDropInSec,
-                  mixInCueSec: t.mixInCueSec ?? analysis.mixInCueSec,
+                  introStartSec: t.sourceType === 'demo' ? (t.introStartSec ?? analysis.introStartSec) : (analysis.introStartSec ?? t.introStartSec),
+                  outroStartSec: t.sourceType === 'demo' ? (t.outroStartSec ?? analysis.outroStartSec) : (analysis.outroStartSec ?? t.outroStartSec),
+                  beatOffsetSec: t.sourceType === 'demo' ? (t.beatOffsetSec ?? analysis.beatOffsetSec) : (analysis.beatOffsetSec ?? t.beatOffsetSec),
+                  barOffsetSec: t.sourceType === 'demo' ? (t.barOffsetSec ?? analysis.barOffsetSec) : (analysis.barOffsetSec ?? t.barOffsetSec),
+                  coroStartSec: t.sourceType === 'demo' ? (t.coroStartSec ?? analysis.coroStartSec) : (analysis.coroStartSec ?? t.coroStartSec),
+                  coroMixOutSec: t.sourceType === 'demo' ? (t.coroMixOutSec ?? analysis.coroMixOutSec) : (analysis.coroMixOutSec ?? t.coroMixOutSec),
+                  coroDropInSec: t.sourceType === 'demo' ? (t.coroDropInSec ?? analysis.coroDropInSec) : (analysis.coroDropInSec ?? t.coroDropInSec),
+                  mixInCueSec: t.sourceType === 'demo' ? (t.mixInCueSec ?? analysis.mixInCueSec) : (analysis.mixInCueSec ?? t.mixInCueSec),
                   bpmConfidence: analysis.bpmConfidence ?? t.bpmConfidence,
                   gridConfidence: analysis.gridConfidence ?? t.gridConfidence,
                   grooveProfile: analysis.grooveProfile ?? t.grooveProfile,
@@ -2319,7 +2319,7 @@ export default function App() {
         return; // Nothing to transition to
       }
 
-      // Ensure both outgoing and incoming tracks carry complete DSP structural, vocal, & groove analysis
+      // Use cached DSP analysis synchronously at mix time (avoid multi-second decode stalls when mixing!)
       let outgoingTrack = fromDeck.track;
       if (
         outgoingTrack &&
@@ -2329,15 +2329,19 @@ export default function App() {
           outgoingTrack.phrases === undefined)
       ) {
         const outUrl = outgoingTrack.videoUrl || outgoingTrack.audioUrl || '';
-        const outAnalysis = outUrl
-          ? audioEngine.getCachedUrlAnalysis(outUrl) ||
-            (await audioEngine.analyzeAudioUrl(outUrl, {
-              id: outgoingTrack.id,
-              name: outgoingTrack.name,
-              durationSec: outgoingTrack.durationSec,
-              hintBpm: outgoingTrack.bpm ?? null,
-            }))
-          : null;
+        const cachedOut = outUrl ? audioEngine.getCachedUrlAnalysis(outUrl) : null;
+        const outAnalysis =
+          cachedOut ||
+          (!isManual &&
+          (outgoingTrack.barOffsetSec === undefined || outgoingTrack.vocalCurve === undefined) &&
+          outUrl
+            ? await audioEngine.analyzeAudioUrl(outUrl, {
+                id: outgoingTrack.id,
+                name: outgoingTrack.name,
+                durationSec: outgoingTrack.durationSec,
+                hintBpm: outgoingTrack.bpm ?? null,
+              })
+            : null);
         if (outAnalysis) {
           outgoingTrack = {
             ...outgoingTrack,
@@ -2379,28 +2383,32 @@ export default function App() {
             incomingTrack.grooveProfile === undefined ||
             incomingTrack.phrases === undefined)
         ) {
+          const cachedIn = audioEngine.getCachedUrlAnalysis(inUrl);
           const analysis =
-            audioEngine.getCachedUrlAnalysis(inUrl) ||
-            (await audioEngine.analyzeAudioUrl(inUrl, {
-              id: incomingTrack.id,
-              name: incomingTrack.name,
-              durationSec: incomingTrack.durationSec,
-              hintBpm: incomingTrack.bpm ?? null,
-            }));
+            cachedIn ||
+            (!isManual &&
+            (incomingTrack.barOffsetSec === undefined || incomingTrack.vocalCurve === undefined)
+              ? await audioEngine.analyzeAudioUrl(inUrl, {
+                  id: incomingTrack.id,
+                  name: incomingTrack.name,
+                  durationSec: incomingTrack.durationSec,
+                  hintBpm: incomingTrack.bpm ?? null,
+                })
+              : null);
           if (analysis) {
             incomingTrack = {
               ...incomingTrack,
               bpm: analysis.detectedBpm || incomingTrack.bpm,
               musicalKey: incomingTrack.musicalKey || analysis.detectedKey,
               camelotCode: analysis.camelotCode,
-              introStartSec: incomingTrack.introStartSec ?? analysis.introStartSec,
-              outroStartSec: incomingTrack.outroStartSec ?? analysis.outroStartSec,
-              beatOffsetSec: incomingTrack.beatOffsetSec ?? analysis.beatOffsetSec,
-              barOffsetSec: incomingTrack.barOffsetSec ?? analysis.barOffsetSec,
-              coroStartSec: incomingTrack.coroStartSec ?? analysis.coroStartSec,
-              coroMixOutSec: incomingTrack.coroMixOutSec ?? analysis.coroMixOutSec,
-              coroDropInSec: incomingTrack.coroDropInSec ?? analysis.coroDropInSec,
-              mixInCueSec: incomingTrack.mixInCueSec ?? analysis.mixInCueSec,
+              introStartSec: analysis.introStartSec ?? incomingTrack.introStartSec,
+              outroStartSec: analysis.outroStartSec ?? incomingTrack.outroStartSec,
+              beatOffsetSec: analysis.beatOffsetSec ?? incomingTrack.beatOffsetSec,
+              barOffsetSec: analysis.barOffsetSec ?? incomingTrack.barOffsetSec,
+              coroStartSec: analysis.coroStartSec ?? incomingTrack.coroStartSec,
+              coroMixOutSec: analysis.coroMixOutSec ?? incomingTrack.coroMixOutSec,
+              coroDropInSec: analysis.coroDropInSec ?? incomingTrack.coroDropInSec,
+              mixInCueSec: analysis.mixInCueSec ?? incomingTrack.mixInCueSec,
               bpmConfidence: analysis.bpmConfidence,
               gridConfidence: analysis.gridConfidence,
               keyConfidence: analysis.keyConfidence,
@@ -2479,8 +2487,14 @@ export default function App() {
       }
 
       const phraseCueSec = plan.inCueSec;
+      const maxPreservedCueSec = Math.min(
+        (incomingTrack?.durationSec || toDeck.duration || 180) * 0.4,
+        phraseCueSec + 14
+      );
       const startInAtSec =
-        toDeck.currentTime > phraseCueSec + 2 && !nextTrackToLoad
+        !nextTrackToLoad &&
+        toDeck.currentTime > phraseCueSec + 1 &&
+        toDeck.currentTime < maxPreservedCueSec
           ? toDeck.currentTime
           : phraseCueSec;
 
@@ -2549,18 +2563,32 @@ export default function App() {
             ? getOrCreateDemoTrackUrl(readyTrack)
             : readyTrack.videoUrl || readyTrack.audioUrl || null;
 
-        await audioEngine.waitForDeckReadyAndSeek(
-          toDeckId,
-          startInAtSec,
-          initialRatio,
-          true,
-          expectedSrc
-        );
+        const existingToEl = audioEngine.getDeckMediaElement(toDeckId);
+        const alreadyPrepared =
+          !nextTrackToLoad &&
+          existingToEl &&
+          existingToEl.readyState >= 2 &&
+          Math.abs(existingToEl.currentTime - startInAtSec) <= 0.25 &&
+          (!expectedSrc ||
+            existingToEl.currentSrc === expectedSrc ||
+            existingToEl.getAttribute('src') === expectedSrc);
+
+        if (alreadyPrepared) {
+          audioEngine.setDeckPlaybackRate(toDeckId, initialRatio, true);
+        } else {
+          await audioEngine.waitForDeckReadyAndSeek(
+            toDeckId,
+            startInAtSec,
+            initialRatio,
+            true,
+            expectedSrc
+          );
+        }
       }
 
       if (autoTransitionDeckRef.current !== fromDeckId) return;
 
-      // Exact unit-safe Compás (4-beat bar) alignment in SOURCE media seconds
+      // Fast unit-safe beat/bar cueing without multi-second stalls
       const fromEl = audioEngine.getDeckMediaElement(fromDeckId);
       const liveFromTime = fromEl ? fromEl.currentTime : fromDeck.currentTime;
       const fromDur = fromDeck.duration || outgoingTrack?.durationSec || 180;
@@ -2574,35 +2602,24 @@ export default function App() {
         0;
 
       let waitSrcSec = 0;
-      if (fromDeck.isPlaying && liveOutBpm > 40) {
+      if (fromDeck.isPlaying && liveOutBpm > 40 && !isManual) {
         const remainingSrc = Math.max(0.5, fromDur - liveFromTime);
-        if (isManual) {
+        const barPhaseSrc =
+          (((liveFromTime - fromBarOff) % fromSrcBar) + fromSrcBar) % fromSrcBar;
+        const rawBarWaitSrc = (fromSrcBar - barPhaseSrc) % fromSrcBar;
+        // Only wait for Downbeat Beat-1 if it's already right around the corner (< 0.6s); else snap to next beat (< 0.42s)
+        if (rawBarWaitSrc <= 0.6 && rawBarWaitSrc <= remainingSrc * 0.35) {
+          waitSrcSec = rawBarWaitSrc < 0.03 ? 0 : rawBarWaitSrc;
+        } else {
           const beatPhaseSrc =
             (((liveFromTime - fromBarOff) % fromSrcBeat) + fromSrcBeat) % fromSrcBeat;
-          const rawBeatWaitSrc = (fromSrcBeat - beatPhaseSrc) % fromSrcBeat;
-          waitSrcSec = rawBeatWaitSrc < 0.03 ? 0 : rawBeatWaitSrc;
-        } else {
-          const barPhaseSrc =
-            (((liveFromTime - fromBarOff) % fromSrcBar) + fromSrcBar) % fromSrcBar;
-          const rawBarWaitSrc = (fromSrcBar - barPhaseSrc) % fromSrcBar;
-          waitSrcSec = rawBarWaitSrc < 0.035 ? 0 : rawBarWaitSrc;
-          if (waitSrcSec > remainingSrc * 0.42) {
-            const halfBarSrc = fromSrcBeat * 2;
-            const halfPhase =
-              (((liveFromTime - fromBarOff) % halfBarSrc) + halfBarSrc) % halfBarSrc;
-            const halfWait = (halfBarSrc - halfPhase) % halfBarSrc;
-            const nextBeatPhase =
-              (((liveFromTime - fromBarOff) % fromSrcBeat) + fromSrcBeat) % fromSrcBeat;
-            const nextBeatWait = (fromSrcBeat - nextBeatPhase) % fromSrcBeat;
-            waitSrcSec =
-              halfWait <= remainingSrc * 0.35
-                ? halfWait < 0.03
-                  ? 0
-                  : halfWait
-                : nextBeatWait < 0.03
+          const nextBeatWait = (fromSrcBeat - beatPhaseSrc) % fromSrcBeat;
+          waitSrcSec =
+            nextBeatWait <= 0.42 && nextBeatWait <= remainingSrc * 0.25
+              ? nextBeatWait < 0.03
                 ? 0
-                : nextBeatWait;
-          }
+                : nextBeatWait
+              : 0;
         }
       }
 
@@ -2635,16 +2652,13 @@ export default function App() {
           volume: 0.0,
         });
 
-        await audioEngine.playDeckMediaSynced(toDeckId, initialRatio, true);
+        let startedToPlay = await audioEngine.playDeckMediaSynced(toDeckId, initialRatio, true);
         if (autoTransitionDeckRef.current !== fromDeckId) return;
-
-        setDeck(toDeckId, (prev) => ({
-          ...prev,
-          isPlaying: true,
-          currentTime: startInAtSec,
-          playbackRate: initialRatio,
-          syncedBpm: plan.beatSyncAllowed && sync.mode !== 'fallback' ? sync.targetBpm : null,
-        }));
+        if (!startedToPlay) {
+          await audioEngine.waitForDeckReadyAndSeek(toDeckId, startInAtSec, initialRatio, true);
+          startedToPlay = await audioEngine.playDeckMediaSynced(toDeckId, initialRatio, true);
+          if (autoTransitionDeckRef.current !== fromDeckId) return;
+        }
 
         const activeFromEl = audioEngine.getDeckMediaElement(fromDeckId);
         const activeToEl = audioEngine.getDeckMediaElement(toDeckId);
@@ -2655,7 +2669,6 @@ export default function App() {
         );
         const toSrcBeat = 60 / Math.max(55, toBaseBpm);
         const toGridMult = sync.mode === 'double' ? 0.5 : sync.mode === 'half' ? 2 : 1;
-        const toAlignedBeat = toSrcBeat * toGridMult;
         const toBarOff =
           incomingTrack?.barOffsetSec ??
           incomingTrack?.beatOffsetSec ??
@@ -2671,6 +2684,49 @@ export default function App() {
 
         const activeTechnique = plan.technique;
         const useSyncedPll = plan.beatSyncAllowed;
+        const useBarLock =
+          Math.min(outgoingTrack?.gridConfidence ?? 0.75, incomingTrack?.gridConfidence ?? 0.75) >=
+          0.35;
+
+        // Instant micro-phase lock while incoming hardware volume is 0.0:
+        // Absorbs el.play() startup latency so Beat-1 aligns within <20ms before opening crossfader.
+        let alignedInSec = activeToEl ? activeToEl.currentTime : startInAtSec;
+        if (
+          useSyncedPll &&
+          activeFromEl &&
+          activeToEl &&
+          !activeFromEl.paused &&
+          !activeToEl.paused &&
+          liveOutBpm > 40 &&
+          toBaseBpm > 40
+        ) {
+          const liveBeatA = 60 / Math.max(55, getInterpolatedBpmAt(outgoingTrack, activeFromEl.currentTime, liveOutBpm));
+          const liveBeatB = (60 / Math.max(55, getInterpolatedBpmAt(incomingTrack, activeToEl.currentTime, toBaseBpm))) * toGridMult;
+          const pBeatFrom = ((((activeFromEl.currentTime - fromBarOff) / liveBeatA) % 1) + 1) % 1;
+          const pBeatTo = ((((activeToEl.currentTime - toBarOff) / liveBeatB) % 1) + 1) % 1;
+          let beatErr = pBeatFrom - pBeatTo;
+          if (beatErr > 0.5) beatErr -= 1;
+          if (beatErr < -0.5) beatErr += 1;
+          const shiftSec = beatErr * liveBeatB;
+          const candidateSeek = activeToEl.currentTime + shiftSec;
+          const inDurLimit = Number.isFinite(activeToEl.duration) && activeToEl.duration > 4 ? activeToEl.duration - 2 : 9999;
+          if (Math.abs(shiftSec) > 0.025 && candidateSeek >= 0 && candidateSeek < inDurLimit) {
+            try {
+              activeToEl.currentTime = candidateSeek;
+              alignedInSec = candidateSeek;
+            } catch {
+              // Ignore seek failure; PLL trims smoothly
+            }
+          }
+        }
+
+        setDeck(toDeckId, (prev) => ({
+          ...prev,
+          isPlaying: true,
+          currentTime: alignedInSec,
+          playbackRate: initialRatio,
+          syncedBpm: plan.beatSyncAllowed && sync.mode !== 'fallback' ? sync.targetBpm : null,
+        }));
 
         // Emergency EOF loop only if outgoing track literally lacks remaining audio
         let outLoopEngaged = false;
@@ -2699,11 +2755,11 @@ export default function App() {
           }
         }
 
-        // Pre-apply Stem vocal separation on incoming track BEFORE opening fader if incoming vocals clash
+        // Pre-apply gentle vocal pocket on incoming track BEFORE opening fader (keeping dry >= 0.78)
         if (plan.stemDuckTarget === 'incoming') {
           audioEngine.setDeckStemMix(
             toDeckId,
-            { dry: 0.12, instrumental: 0.8, vocals: 0, drumsBass: 0.4 },
+            { dry: 0.78, instrumental: 0.22, vocals: 0, drumsBass: 0.18 },
             0.03
           );
         }
@@ -2712,18 +2768,15 @@ export default function App() {
           `${activeTechnique.toUpperCase()} (${sync.label}) · ${plan.compatibilityScore}/100 · Deck ${fromDeckId} → Deck ${toDeckId}`
         );
 
-        // STAGE 1 — OFF-AIR PRE-SYNC LOCK (4-Beat Downbeat Bar Alignment on Beat-1)
+        // STAGE 1 — ULTRA-FAST OFF-AIR PRE-SYNC LOCK (<= 300ms so mix opens crisply without lag)
         const preSyncStartAudioSec = audioEngine.getAudioContextTime();
         const preSyncStartWallMs = performance.now();
-        const useBarLock =
-          Math.min(outgoingTrack?.gridConfidence ?? 0.75, incomingTrack?.gridConfidence ?? 0.75) >=
-          0.35;
-        const preSyncMinMs = !useSyncedPll ? 80 : isManual ? 130 : 240;
+        const preSyncMinMs = !useSyncedPll ? 20 : isManual ? 25 : 45;
         const preSyncMaxMs = !useSyncedPll
-          ? 160
+          ? 55
           : isManual
-          ? Math.min(520, Math.max(240, meanBeatMs * 1.15))
-          : Math.min(2200, Math.max(650, meanBarMs * 0.95));
+          ? 140
+          : Math.min(300, Math.max(140, meanBeatMs * 0.55));
         let preSyncTrim = 1;
         let preSyncIntegral = 0;
         let preSyncLastMs = preSyncStartWallMs;
@@ -2751,7 +2804,7 @@ export default function App() {
               const dt = Math.min(0.08, Math.max(0.004, (now - preSyncLastMs) / 1000));
               preSyncLastMs = now;
 
-              if (autoDjAccelerateBlendRef.current && elapsed >= 90) {
+              if (autoDjAccelerateBlendRef.current && elapsed >= 45) {
                 resolvePreSync();
                 return;
               }
@@ -2766,7 +2819,7 @@ export default function App() {
                 activeToEl.currentTime,
                 toBaseBpm
               );
-              const activeToMult = sync.mode === 'double' && elapsed < 240 ? 1 : toGridMult;
+              const activeToMult = sync.mode === 'double' && elapsed < 160 ? 1 : toGridMult;
               const pll = BeatSyncEngine.stepPhaseSync({
                 fromTimeSec: activeFromEl.currentTime,
                 toTimeSec: activeToEl.currentTime,
@@ -2779,7 +2832,7 @@ export default function App() {
                 prevIntegral: preSyncIntegral,
                 prevTrim: preSyncTrim,
                 isPreSync: true,
-                syncBarPhase: useBarLock && !isManual,
+                syncBarPhase: useBarLock && !isManual && waitSrcSec > 0,
                 elapsedMs: elapsed,
               });
               preSyncIntegral = pll.nextIntegral;
@@ -2799,18 +2852,13 @@ export default function App() {
               const liveBeatA = 60 / Math.max(55, liveBpmA);
               const pBeatFrom =
                 ((((activeFromEl.currentTime - fromBarOff) / liveBeatA) % 1) + 1) % 1;
-              const pBarFrom =
-                ((((activeFromEl.currentTime - fromBarOff) / (liveBeatA * 4)) % 1) + 1) % 1;
               const lockedEnough =
                 elapsed >= preSyncMinMs &&
-                Math.abs(pll.phaseErrBeats) <= (useBarLock && !isManual ? 0.08 : 0.045) &&
-                Math.abs(preSyncTrim - 1) <= 0.022;
-              const onDownbeat =
-                useBarLock && !isManual
-                  ? pBarFrom <= 0.08 || pBarFrom >= 0.92
-                  : pBeatFrom <= 0.14 || pBeatFrom >= 0.86;
+                Math.abs(pll.phaseErrBeats) <= 0.065 &&
+                Math.abs(preSyncTrim - 1) <= 0.03;
+              const onBeat = pBeatFrom <= 0.16 || pBeatFrom >= 0.84;
               const onBeatRelease =
-                lockedEnough && (onDownbeat || elapsed >= preSyncMinMs + 280);
+                lockedEnough && (onBeat || elapsed >= preSyncMinMs + 110);
 
               if (onBeatRelease || elapsed >= preSyncMaxMs) {
                 resolvePreSync();
@@ -2896,6 +2944,10 @@ export default function App() {
             t = accelAnchor.tStart + (1 - accelAnchor.tStart) * ap;
           } else {
             t = Math.min(1, elapsedMs / targetMixMs);
+          }
+
+          if (activeToEl && activeToEl.paused && !activeToEl.ended && t < 0.85) {
+            activeToEl.play().catch(() => {});
           }
 
           const stepOut = AutoMixController.stepFrame(sessionCtx, stepState, {
@@ -3117,7 +3169,12 @@ export default function App() {
     }));
 
     const activeDeck = deckId === 'A' ? deckARef.current : deckBRef.current;
-    if (!mixerRef.current.autoMixEnabled || !activeDeck.isPlaying || duration <= 5) {
+    if (
+      !mixerRef.current.autoMixEnabled ||
+      !activeDeck.isPlaying ||
+      duration <= 5 ||
+      autoTransitionDeckRef.current !== null
+    ) {
       return;
     }
 
@@ -3166,10 +3223,10 @@ export default function App() {
       ensureOppositeDeckQueued(deckId, activeDeck.track, false);
     }
 
-    // Anticipate ~2 beats + Pre-Sync window before Beat-1 of the planned exit point so audio hits Master cleanly ON Beat-1
+    // Anticipate ~0.55s so media playback & instant Pre-Sync open cleanly right on Beat-1 without delay
     const baseBpm = getInterpolatedBpmAt(activeDeck.track, currentTime, activeDeck.track?.bpm || 100);
     const beatSrcSec = 60 / Math.max(55, baseBpm);
-    const prepareAtSec = Math.max(2.5, triggerAtSec - Math.min(2.4, beatSrcSec * 3.5));
+    const prepareAtSec = Math.max(2.0, triggerAtSec - Math.min(0.6, beatSrcSec * 0.95));
 
     if (
       currentTime >= prepareAtSec &&
@@ -3455,11 +3512,26 @@ export default function App() {
         return;
       }
 
+      standbyPlanRef.current = null;
+      const playingDeckId: DeckId | null =
+        dA.isPlaying && !dB.isPlaying ? 'A' : dB.isPlaying && !dA.isPlaying ? 'B' : null;
       setMixer((prev) => ({
         ...prev,
         autoMixEnabled: true,
-        ...(bothEmpty || explicitSource
-          ? { crossfader: dB.isPlaying && !dA.isPlaying ? 1 : -1 }
+        ...(playingDeckId
+          ? {
+              crossfader: playingDeckId === 'B' ? 1 : -1,
+              [playingDeckId]: {
+                ...prev[playingDeckId],
+                high: 0,
+                mid: 0,
+                low: 0,
+                filter: 0,
+                volume: Math.max(1.0, prev[playingDeckId].volume || 1.0),
+              },
+            }
+          : bothEmpty || explicitSource
+          ? { crossfader: -1 }
           : !dA.isPlaying && !dB.isPlaying && dB.track && !dA.track
           ? { crossfader: 1 }
           : !dA.isPlaying && !dB.isPlaying && dA.track
@@ -3495,23 +3567,60 @@ export default function App() {
         return;
       }
 
+      const setupManualPreloadedStandby = (
+        leadDeckId: DeckId,
+        leadDeck: DeckState,
+        standbyDeckId: DeckId,
+        standbyDeck: DeckState
+      ) => {
+        if (!leadDeck.track || !standbyDeck.track) return;
+        const plan = planDjTransition({
+          outgoing: leadDeck.track,
+          incoming: standbyDeck.track,
+          currentTimeSec: leadDeck.currentTime,
+          outgoingPlaybackRate: leadDeck.playbackRate ?? 1,
+          mixStyle: autoDjMixStyleRef.current,
+          isManual: false,
+        });
+        standbyPlanRef.current = {
+          pairKey: `${leadDeck.track.id}:${Math.round(leadDeck.track.bpm || 0)}:${leadDeck.track.phrases?.length || 0}:${Math.round(leadDeck.track.coroMixOutSec || 0)}->${standbyDeck.track.id}:${Math.round(standbyDeck.track.bpm || 0)}:${standbyDeck.track.phrases?.length || 0}:${autoDjMixStyleRef.current}`,
+          plan,
+        };
+        const standbyRate = plan.beatSyncAllowed ? plan.startRatio : 1;
+        const standbySyncedBpm =
+          plan.beatSyncAllowed && plan.sync.mode !== 'fallback' ? plan.sync.targetBpm : null;
+        audioEngine.setDeckPlaybackRate(standbyDeckId, standbyRate, true);
+        setDeck(standbyDeckId, (prev) =>
+          prev.isPlaying || !prev.track || prev.track.id !== standbyDeck.track!.id
+            ? prev
+            : {
+                ...prev,
+                currentTime: plan.inCueSec,
+                cuePoint: plan.inCueSec,
+                playbackRate: standbyRate,
+                syncedBpm: standbySyncedBpm,
+              }
+        );
+        const rateFrom = Math.max(0.5, leadDeck.playbackRate ?? 1);
+        setAutoDjNextInfo((prev) => ({
+          ...prev,
+          name: standbyDeck.track?.name || null,
+          bpm: standbyDeck.track?.bpm || null,
+          targetRate: standbyRate,
+          syncModeLabel: `${plan.technique.toUpperCase()} · ${plan.sync.label}`,
+          mixInSec: Math.max(0, Math.ceil((plan.outCueSec - leadDeck.currentTime) / rateFrom)),
+          suggestedMixOutSec: plan.outCueSec,
+          suggestedMixInSec: plan.inCueSec,
+        }));
+      };
+
       if (dA.isPlaying && dA.source === 'local') {
         markAutoDjPlayed(dA.track);
         const dupOnB =
           Boolean(dB.track && dA.track) &&
           normalizeTrackNameKey(dB.track?.name) === normalizeTrackNameKey(dA.track?.name);
         if (dB.track && !deckConsumedRef.current.B && !dupOnB) {
-          const outBpm = dA.track?.bpm ?? (dA.track?.name ? extractBpmFromTrackName(dA.track.name) : null);
-          const inBpm = dB.track.bpm ?? extractBpmFromTrackName(dB.track.name);
-          const sync = computeTempoSync(outBpm, inBpm);
-          setAutoDjNextInfo((prev) => ({
-            ...prev,
-            name: dB.track?.name || null,
-            bpm: inBpm || null,
-            targetRate: sync.ratio,
-            syncModeLabel: sync.label,
-            suggestedMixInSec: dB.track?.mixInCueSec ?? dB.track?.introStartSec ?? 0,
-          }));
+          setupManualPreloadedStandby('A', dA, 'B', dB);
         } else {
           await ensureOppositeDeckQueued('A', dA.track, Boolean(explicitSource) || dupOnB, chosenSource);
         }
@@ -3521,49 +3630,51 @@ export default function App() {
           Boolean(dA.track && dB.track) &&
           normalizeTrackNameKey(dA.track?.name) === normalizeTrackNameKey(dB.track?.name);
         if (dA.track && !deckConsumedRef.current.A && !dupOnA) {
-          const outBpm = dB.track?.bpm ?? (dB.track?.name ? extractBpmFromTrackName(dB.track.name) : null);
-          const inBpm = dA.track.bpm ?? extractBpmFromTrackName(dA.track.name);
-          const sync = computeTempoSync(outBpm, inBpm);
-          setAutoDjNextInfo((prev) => ({
-            ...prev,
-            name: dA.track?.name || null,
-            bpm: inBpm || null,
-            targetRate: sync.ratio,
-            syncModeLabel: sync.label,
-            suggestedMixInSec: dA.track?.mixInCueSec ?? dA.track?.introStartSec ?? 0,
-          }));
+          setupManualPreloadedStandby('B', dB, 'A', dA);
         } else {
           await ensureOppositeDeckQueued('B', dB.track, Boolean(explicitSource) || dupOnA, chosenSource);
         }
       } else if (dA.track && dA.source === 'local') {
-        // Deck A is loaded & paused: start playing Deck A cleanly and prepare Deck B!
+        // Deck A is loaded & paused: ensure clean A output, start playing Deck A, and prepare Deck B!
         markAutoDjPlayed(dA.track);
-        setDeck('A', (prev) => ({ ...prev, isPlaying: true }));
+        const cleanEq: ChannelEqState = { high: 0, mid: 0, low: 0, filter: 0, volume: 1.0 };
+        setMixer((prev) => ({ ...prev, crossfader: -1, A: cleanEq, B: cleanEq }));
+        audioEngine.updateCrossfader(-1);
+        audioEngine.updateChannelEq('A', cleanEq);
+        audioEngine.updateChannelEq('B', cleanEq);
+        const startPosA =
+          dA.currentTime >= (dA.duration || dA.track.durationSec || 180) * 0.85
+            ? (dA.track.introStartSec ?? 0)
+            : dA.currentTime;
+        setDeck('A', (prev) => ({ ...prev, isPlaying: true, currentTime: startPosA }));
         const dupOnB =
           Boolean(dB.track) &&
           normalizeTrackNameKey(dB.track?.name) === normalizeTrackNameKey(dA.track.name);
         if (dB.track && !deckConsumedRef.current.B && !dupOnB) {
-          const outBpm = dA.track.bpm ?? extractBpmFromTrackName(dA.track.name);
-          const inBpm = dB.track.bpm ?? extractBpmFromTrackName(dB.track.name);
-          const sync = computeTempoSync(outBpm, inBpm);
-          setAutoDjNextInfo((prev) => ({
-            ...prev,
-            name: dB.track?.name || null,
-            bpm: inBpm || null,
-            targetRate: sync.ratio,
-            syncModeLabel: sync.label,
-            suggestedMixInSec: dB.track?.mixInCueSec ?? dB.track?.introStartSec ?? 0,
-          }));
+          setupManualPreloadedStandby('A', { ...dA, currentTime: startPosA }, 'B', dB);
         } else {
           await ensureOppositeDeckQueued('A', dA.track, Boolean(explicitSource) || dupOnB, chosenSource);
         }
       } else if (dB.track && dB.source === 'local') {
         markAutoDjPlayed(dB.track);
-        setDeck('B', (prev) => ({ ...prev, isPlaying: true }));
+        const cleanEq: ChannelEqState = { high: 0, mid: 0, low: 0, filter: 0, volume: 1.0 };
+        setMixer((prev) => ({ ...prev, crossfader: 1, A: cleanEq, B: cleanEq }));
+        audioEngine.updateCrossfader(1);
+        audioEngine.updateChannelEq('A', cleanEq);
+        audioEngine.updateChannelEq('B', cleanEq);
+        const startPosB =
+          dB.currentTime >= (dB.duration || dB.track.durationSec || 180) * 0.85
+            ? (dB.track.introStartSec ?? 0)
+            : dB.currentTime;
+        setDeck('B', (prev) => ({ ...prev, isPlaying: true, currentTime: startPosB }));
         const dupOnA =
           Boolean(dA.track) &&
           normalizeTrackNameKey(dA.track?.name) === normalizeTrackNameKey(dB.track.name);
-        await ensureOppositeDeckQueued('B', dB.track, Boolean(explicitSource) || dupOnA, chosenSource);
+        if (dA.track && !deckConsumedRef.current.A && !dupOnA) {
+          setupManualPreloadedStandby('B', { ...dB, currentTime: startPosB }, 'A', dA);
+        } else {
+          await ensureOppositeDeckQueued('B', dB.track, Boolean(explicitSource) || dupOnA, chosenSource);
+        }
       } else if (bothEmpty && pool.length > 0) {
         let firstTrack: TrackItem | null = null;
         for (let i = 0; i < Math.min(4, pool.length); i++) {
@@ -3582,7 +3693,7 @@ export default function App() {
       }
 
       const activeLeadDeck = dA.isPlaying ? dA : dB.isPlaying ? dB : dA.track ? dA : dB;
-      if (activeLeadDeck?.track && activeLeadDeck.duration > 5) {
+      if (activeLeadDeck?.track && activeLeadDeck.duration > 5 && !standbyPlanRef.current) {
         const trig = computeTrackMixOutSec(
           activeLeadDeck.track,
           activeLeadDeck.duration,
@@ -4378,14 +4489,14 @@ export default function App() {
         isVideo,
         playlistIds: [],
         hasAiLyrics: false,
-        introStartSec: cachedMeta?.introStartSec ?? analysis?.introStartSec,
-        outroStartSec: cachedMeta?.outroStartSec ?? analysis?.outroStartSec,
-        beatOffsetSec: cachedMeta?.beatOffsetSec ?? analysis?.beatOffsetSec,
-        barOffsetSec: cachedMeta?.barOffsetSec ?? analysis?.barOffsetSec,
-        coroStartSec: cachedMeta?.coroStartSec ?? analysis?.coroStartSec,
-        coroMixOutSec: cachedMeta?.coroMixOutSec ?? analysis?.coroMixOutSec,
-        coroDropInSec: cachedMeta?.coroDropInSec ?? analysis?.coroDropInSec,
-        mixInCueSec: cachedMeta?.mixInCueSec ?? analysis?.mixInCueSec,
+        introStartSec: analysis?.introStartSec ?? cachedMeta?.introStartSec,
+        outroStartSec: analysis?.outroStartSec ?? cachedMeta?.outroStartSec,
+        beatOffsetSec: analysis?.beatOffsetSec ?? cachedMeta?.beatOffsetSec,
+        barOffsetSec: analysis?.barOffsetSec ?? cachedMeta?.barOffsetSec,
+        coroStartSec: analysis?.coroStartSec ?? cachedMeta?.coroStartSec,
+        coroMixOutSec: analysis?.coroMixOutSec ?? cachedMeta?.coroMixOutSec,
+        coroDropInSec: analysis?.coroDropInSec ?? cachedMeta?.coroDropInSec,
+        mixInCueSec: analysis?.mixInCueSec ?? cachedMeta?.mixInCueSec,
         bpmConfidence: analysis?.bpmConfidence,
         gridConfidence: analysis?.gridConfidence,
         keyConfidence: analysis?.keyConfidence,

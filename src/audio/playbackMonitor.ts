@@ -50,9 +50,9 @@ export function evaluateLivePlaybackHealth(
   let activeTechnique = sample.currentTechnique;
   let triggeredSafetyFallback = false;
 
-  if (!sample.outLoopEngaged && sample.t > 0.2 && sample.t < 0.74 && absErr > 0.165) {
+  if (!sample.outLoopEngaged && sample.t > 0.2 && sample.t < 0.74 && absErr > 0.28) {
     sustainedDriftMs += sample.dtSec * 1000;
-    if (sustainedDriftMs >= 650 && !autoCorrectedToFallback) {
+    if (sustainedDriftMs >= 1400 && !autoCorrectedToFallback) {
       autoCorrectedToFallback = true;
       activeTechnique = 'short-blend';
       triggeredSafetyFallback = true;

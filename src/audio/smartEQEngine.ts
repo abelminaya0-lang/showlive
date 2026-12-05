@@ -54,10 +54,10 @@ export function computeSixPhaseEqFrame(input: SmartEqFrameInput): SmartEqFrameOu
     let xfNorm: number;
     if (t <= 0.38) {
       const p = t / 0.38;
-      xfNorm = 0.26 * (p * p * (3 - 2 * p));
+      xfNorm = 0.28 * Math.sin(p * Math.PI * 0.5);
     } else if (t <= 0.64) {
       const p = (t - 0.38) / 0.26;
-      xfNorm = 0.26 + 0.44 * p;
+      xfNorm = 0.28 + 0.42 * p;
     } else {
       const p = (t - 0.64) / 0.36;
       xfNorm = 0.7 + 0.3 * (p * p * (3 - 2 * p));
@@ -83,7 +83,10 @@ export function computeSixPhaseEqFrame(input: SmartEqFrameInput): SmartEqFrameOu
     if (t <= 0.38) {
       const p = t / 0.38;
       desiredEffOut = outBaseVol;
-      desiredEffIn = 0.42 * (0.5 * (1 - Math.cos(Math.PI * p)));
+      desiredEffIn =
+        t < 0.03
+          ? 0.16 * (t / 0.03)
+          : 0.16 + 0.3 * Math.sin(((t - 0.03) / 0.35) * Math.PI * 0.5);
       inLow = -24;
       inMid = Number((-8.5 + 3.5 * p).toFixed(1));
       inHigh = Number((-3.0 + 1.5 * p).toFixed(1));
@@ -93,7 +96,7 @@ export function computeSixPhaseEqFrame(input: SmartEqFrameInput): SmartEqFrameOu
       stageNumber = 4;
       phase = 'bass-swap';
       desiredEffOut = outBaseVol * (1.0 - 0.38 * smooth);
-      desiredEffIn = 0.42 + 0.58 * smooth;
+      desiredEffIn = 0.46 + 0.54 * smooth;
       outLow = Number((startFromEq.low + (-24 - startFromEq.low) * smooth).toFixed(1));
       outMid = Number((startFromEq.mid - 4.5 * smooth).toFixed(1));
       outHigh = Number((startFromEq.high - 2.0 * smooth).toFixed(1));
@@ -141,11 +144,10 @@ export function computeSixPhaseEqFrame(input: SmartEqFrameInput): SmartEqFrameOu
   let xfNorm: number;
   if (t <= 0.25) {
     const p = t / 0.25;
-    const s = p * p * (3 - 2 * p);
-    xfNorm = 0.30 * s;
+    xfNorm = 0.32 * Math.sin(p * Math.PI * 0.5);
   } else if (t <= 0.5) {
     const p = (t - 0.25) / 0.25;
-    xfNorm = 0.30 + 0.16 * p;
+    xfNorm = 0.32 + 0.14 * p;
   } else if (t <= 0.75) {
     const p = (t - 0.5) / 0.25;
     xfNorm = 0.46 + 0.22 * p;
@@ -167,20 +169,22 @@ export function computeSixPhaseEqFrame(input: SmartEqFrameInput): SmartEqFrameOu
   let desiredEffOut: number;
   let desiredEffIn: number;
   if (t <= 0.25) {
-    // Bars 1–4: Deck A remains at 100% power; Deck B percussion opens smoothly 0 -> 0.54
-    const p = t / 0.25;
+    // Bars 1–4: Deck A remains at 100% power; Deck B percussion opens immediately & smoothly 0 -> 0.18 -> 0.58
     desiredEffOut = outBaseVol;
-    desiredEffIn = 0.54 * 0.5 * (1 - Math.cos(Math.PI * p));
+    desiredEffIn =
+      t < 0.02
+        ? 0.18 * (t / 0.02)
+        : 0.18 + 0.4 * Math.sin(((t - 0.02) / 0.23) * Math.PI * 0.5);
   } else if (t <= 0.5) {
-    // Bars 5–8: Deck A holds 100% -> 90%; Deck B rises 0.54 -> 0.79
+    // Bars 5–8: Deck A holds 100% -> 90%; Deck B rises 0.58 -> 0.82
     const p = (t - 0.25) / 0.25;
     desiredEffOut = outBaseVol * (1.0 - 0.1 * p);
-    desiredEffIn = 0.54 + 0.25 * (0.5 * (1 - Math.cos(Math.PI * p)));
+    desiredEffIn = 0.58 + 0.24 * (0.5 * (1 - Math.cos(Math.PI * p)));
   } else if (t <= 0.75) {
     // Bars 9–12 (Bass Swap): Deck B reaches 1.00; Deck A eases 0.90 -> 0.58
     const p = (t - 0.5) / 0.25;
     desiredEffOut = outBaseVol * (0.9 - 0.32 * p);
-    desiredEffIn = 0.79 + 0.21 * (0.5 * (1 - Math.cos(Math.PI * p)));
+    desiredEffIn = 0.82 + 0.18 * (0.5 * (1 - Math.cos(Math.PI * p)));
   } else {
     // Bars 13–16: Deck B full 1.00; Deck A smooth exit 0.58 -> 0.00
     const p = (t - 0.75) / 0.25;

@@ -196,16 +196,24 @@ export function stepAutoMixFrame(
 
   let stemOutWeights: AutoMixStepOutput['stemOutWeights'];
   let stemInWeights: AutoMixStepOutput['stemInWeights'];
+  let adjustedToEq = eqOut.toEq;
   if (plan.stemDuckTarget === 'incoming') {
-    // Isolate incoming Deck B to instrumental/drums while Deck A sings its chorus (Bars 1–11, t < 0.68),
-    // then open full B dry vocals right on Beat-1 of the vocal handover (t = 0.68..0.76)!
-    const restoreCurve = t < 0.68 ? 0 : Math.min(1, (t - 0.68) / 0.08);
+    // Keep incoming dry signal >= 0.78 so mono/centered kicks & grooves stay 100% present,
+    // while trimming center vocal band gently until Beat-1 of vocal handover (t = 0.64..0.76).
+    const restoreCurve = t < 0.64 ? 0 : Math.min(1, (t - 0.64) / 0.12);
+    const pocketFactor = 1 - restoreCurve;
     stemInWeights = {
-      dry: Number((0.12 + 0.88 * restoreCurve).toFixed(3)),
-      instrumental: Number((0.8 * (1 - restoreCurve)).toFixed(3)),
+      dry: Number((0.78 + 0.22 * restoreCurve).toFixed(3)),
+      instrumental: Number((0.22 * pocketFactor).toFixed(3)),
       vocals: 0,
-      drumsBass: Number((0.4 * (1 - restoreCurve)).toFixed(3)),
+      drumsBass: Number((0.18 * pocketFactor).toFixed(3)),
     };
+    if (pocketFactor > 0.01) {
+      adjustedToEq = {
+        ...eqOut.toEq,
+        mid: Number(Math.max(-14, eqOut.toEq.mid - 2.5 * pocketFactor).toFixed(1)),
+      };
+    }
   }
 
   return {
@@ -220,7 +228,7 @@ export function stepAutoMixFrame(
     toRate: Number((baseToRate * pllTrim).toFixed(4)),
     crossfader: eqOut.crossfader,
     fromEq: eqOut.fromEq,
-    toEq: eqOut.toEq,
+    toEq: adjustedToEq,
     phase: eqOut.phase,
     stageNumber: eqOut.stageNumber,
     headroomTrim: monitorRes.headroomTrim,

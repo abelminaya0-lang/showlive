@@ -26,6 +26,7 @@ import {
   getTransposedKey,
   shortestSemitoneDelta,
 } from '../utils/musicalNotes';
+import { extractBpmFromTrackName, hasExplicitBpmTag } from '../utils/bpmUtils';
 
 interface DeckPanelProps {
   deck: DeckState;
@@ -329,7 +330,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
             }
           });
         }
-      } else {
+      } else if (!audioEngine.isDeckAutoControlled(deck.id)) {
         el.pause();
       }
     } else if (deck.source === 'youtube' && ytIframeRef.current?.contentWindow) {
@@ -360,7 +361,8 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
       pendingSeekRef.current = null;
       return;
     }
-    if (Math.abs(el.currentTime - deck.currentTime) > 0.35) {
+    const seekTolerance = !el.paused || deck.isPlaying ? 1.8 : 0.25;
+    if (Math.abs(el.currentTime - deck.currentTime) > seekTolerance) {
       if (el.readyState >= 1) {
         pendingSeekRef.current = null;
         el.currentTime = deck.currentTime;
@@ -368,7 +370,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
         pendingSeekRef.current = deck.currentTime;
       }
     }
-  }, [deck.id, deck.currentTime, deck.source, resolvedUrl]);
+  }, [deck.id, deck.currentTime, deck.isPlaying, deck.source, resolvedUrl]);
 
   // Sync pitch shifter, stem isolation & beatmatched playbackRate (with key lock)
   useEffect(() => {
@@ -404,11 +406,16 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
     setIntroLoopWindow(null);
     if (resolvedUrl && deck.source === 'local' && deck.track) {
       const trackId = deck.track.id;
+      const cleanHint = hasExplicitBpmTag(deck.track.name)
+        ? extractBpmFromTrackName(deck.track.name)
+        : deck.track.sourceType === 'demo'
+        ? (deck.track.bpm ?? null)
+        : null;
       const trackMeta = {
         id: deck.track.id,
         name: deck.track.name,
         durationSec: deck.track.durationSec,
-        hintBpm: deck.track.bpm ?? null,
+        hintBpm: cleanHint,
       };
       audioEngine.analyzeAudioUrl(resolvedUrl, trackMeta).then((res) => {
         if (cancelled || !res) return;

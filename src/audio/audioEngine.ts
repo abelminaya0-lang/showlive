@@ -819,7 +819,11 @@ class ShowLiveAudioEngine {
     const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 9999;
     const safeSeek = Math.max(0, Math.min(Math.max(0, dur - 0.5), targetSec));
 
-    if (el.readyState >= 1 && Math.abs(el.currentTime - safeSeek) > 0.04) {
+    if (el.readyState >= 2 && Math.abs(el.currentTime - safeSeek) <= 0.12) {
+      return el;
+    }
+
+    if (el.readyState >= 1 && Math.abs(el.currentTime - safeSeek) > 0.08) {
       await new Promise<void>((resolve) => {
         let done = false;
         const finish = () => {
@@ -835,7 +839,7 @@ class ShowLiveAudioEngine {
           finish();
           return;
         }
-        window.setTimeout(finish, 650);
+        window.setTimeout(finish, 260);
       });
     }
 
@@ -854,7 +858,7 @@ class ShowLiveAudioEngine {
         el!.addEventListener('canplay', finish);
         el!.addEventListener('loadeddata', finish);
         el!.addEventListener('error', finish);
-        window.setTimeout(finish, 2000);
+        window.setTimeout(finish, 1400);
       });
     }
 

@@ -149,13 +149,16 @@ export function computePlaytimeWindow(
     }
     case 'dj-profesional':
     default: {
-      minOutSec = isFullLength ? Math.min(maxOutSec - 2, 90) : Math.max(4.5, dur * 0.5);
-      if (isFullLength && firstChorusEnd !== null && firstChorusEnd > minOutSec && firstChorusEnd < maxOutSec - 18) {
-        minOutSec = Math.min(maxOutSec - 6, Math.max(minOutSec, firstChorusEnd));
-      }
+      minOutSec = isFullLength ? Math.min(maxOutSec - 2, 58) : Math.max(4.5, dur * 0.45);
+      const chorusIdeal =
+        firstChorusEnd !== null && firstChorusEnd >= 54 && firstChorusEnd < maxOutSec - 14
+          ? firstChorusEnd + 8
+          : null;
       const idealCenter = isFullLength
-        ? Math.min(180, Math.max(120, dur * 0.68))
-        : dur * 0.62;
+        ? chorusIdeal !== null
+          ? Math.min(165, Math.max(minOutSec + 4, chorusIdeal))
+          : Math.min(165, Math.max(88, dur * 0.56))
+        : dur * 0.58;
       targetOutSec = Math.max(minOutSec, Math.min(maxOutSec, idealCenter));
       break;
     }
@@ -408,14 +411,19 @@ function generateInCandidates(
   const barOff = inTrack.barOffsetSec ?? inTrack.beatOffsetSec ?? inTrack.introStartSec ?? 0;
 
   const introStart = Math.max(0, Math.min(dur - 4, inTrack.introStartSec ?? 0));
-  const mixInCue = Math.max(introStart, Math.min(dur - 4, inTrack.mixInCueSec ?? introStart));
+  const maxIntroCueCeil =
+    dur < 55
+      ? Math.min(dur * 0.2, introStart + Math.max(4, barSec * 2))
+      : Math.min(dur * 0.25, introStart + Math.max(16, barSec * 8));
+  const rawMixIn = Math.max(introStart, Math.min(dur - 4, inTrack.mixInCueSec ?? introStart));
+  const mixInCue = rawMixIn <= maxIntroCueCeil ? rawMixIn : introStart;
   const firstVocalSec = detectFirstMainVocalSec(inTrack);
 
-  // Locate cleanest low-vocal instrumental Beat-1 bar in first 35% of track
+  // Locate cleanest low-vocal instrumental Beat-1 bar in opening intro zone (<= maxIntroCueCeil)
   let cleanLoopCueSec: number | null = null;
   if (inTrack.vocalCurve && inTrack.vocalCurve.length >= 4 && inTrack.frameStepSec) {
     const step = inTrack.frameStepSec;
-    const maxScanSec = Math.min(dur * 0.35, 42);
+    const maxScanSec = Math.min(maxIntroCueCeil, dur * 0.24, 34);
     let lowestVocal = 999;
     let k = Math.max(0, Math.ceil((introStart - barOff) / barSec));
     while (true) {
@@ -447,7 +455,7 @@ function generateInCandidates(
     if (!inTrack.vocalCurve || !inTrack.frameStepSec) {
       return Boolean(inTrack.hasVocalIntro && sec < introStart + 6);
     }
-    return sampleCurveWindow(inTrack.vocalCurve, inTrack.frameStepSec, sec, barSec * 1.5, 0) >= 0.34;
+    return sampleCurveWindow(inTrack.vocalCurve, inTrack.frameStepSec, sec, barSec * 1.5, 0) >= 0.36;
   };
 
   const pushIn = (sec: number, label: string, isDropTarget: boolean, bonus: number) => {
@@ -465,41 +473,44 @@ function generateInCandidates(
     }
   };
 
-  // Pre-calculated vocal alignment cue: if B has enough instrumental intro, start B so its 1st vocal
-  // arrives cleanly around t=0.72 right when A's vocal phrase ends!
-  if (firstVocalSec !== null && firstVocalSec - introStart >= barSec * 4) {
-    const alignedStart = snapSecToBar(
-      Math.max(introStart, firstVocalSec - estMixDurationSec * 0.72),
-      barOff,
-      bpm,
-      introStart,
-      dur - 5
-    );
-    pushIn(alignedStart, 'vocal-handover-cue', false, 0.36);
+  pushIn(mixInCue, 'groove-cue', false, 0.34);
+  if (Math.abs(introStart - mixInCue) > 0.8) {
+    pushIn(introStart, 'intro-beat1', false, inTrack.hasVocalIntro ? 0.18 : 0.3);
   }
 
-  if (cleanLoopCueSec !== null) {
-    pushIn(cleanLoopCueSec, 'vocal-free-bar', false, 0.32);
+  // Only shift forward for vocal alignment or clean bar if still within opening intro zone
+  if (
+    firstVocalSec !== null &&
+    firstVocalSec - introStart >= barSec * 4 &&
+    dur >= 65
+  ) {
+    const rawAligned = Math.max(introStart, firstVocalSec - estMixDurationSec * 0.72);
+    if (rawAligned <= maxIntroCueCeil) {
+      const alignedStart = snapSecToBar(rawAligned, barOff, bpm, introStart, maxIntroCueCeil);
+      pushIn(alignedStart, 'vocal-handover-cue', false, 0.32);
+    }
   }
 
-  pushIn(mixInCue, 'groove-cue', false, 0.25);
-  if (Math.abs(introStart - mixInCue) > 1.0) {
-    pushIn(introStart, 'intro-beat1', false, inTrack.hasVocalIntro ? 0.14 : 0.22);
+  if (cleanLoopCueSec !== null && cleanLoopCueSec <= maxIntroCueCeil) {
+    pushIn(cleanLoopCueSec, 'vocal-free-bar', false, 0.28);
   }
 
   const dropTargets =
-    inTrack.grooveProfile === 'free-melodic'
+    inTrack.grooveProfile === 'free-melodic' || dur < 65
       ? []
       : [
           ...(typeof inTrack.coroDropInSec === 'number' ? [inTrack.coroDropInSec] : []),
           ...(inTrack.dropsSec || []),
         ];
   for (const drop of dropTargets) {
-    if (drop > introStart + barSec && drop < dur * 0.55) {
+    if (drop > introStart + barSec && drop < dur * 0.45) {
       const leadBars = isManual ? 2 : 8;
-      const leadCue = snapSecToBar(Math.max(introStart, drop - barSec * leadBars), barOff, bpm, introStart, dur - 5);
-      if (durationMode !== 'fiesta-rapida') {
-        pushIn(leadCue, 'pre-drop-lead', true, 0.26);
+      const rawLead = Math.max(introStart, drop - barSec * leadBars);
+      if (rawLead <= maxIntroCueCeil) {
+        const leadCue = snapSecToBar(rawLead, barOff, bpm, introStart, maxIntroCueCeil);
+        if (durationMode !== 'fiesta-rapida') {
+          pushIn(leadCue, 'pre-drop-lead', true, 0.24);
+        }
       }
     }
   }
@@ -665,9 +676,13 @@ export function planDjTransition(options: {
 
         const durationSec = Number(Math.max(1.5, durationBars * barSec).toFixed(2));
 
-        const outVocal = sampleCurveWindow(outgoing.vocalCurve, outStep, outC.sec, durationSec, 0.35);
-        const inVocal = sampleCurveWindow(incoming.vocalCurve, inStep, inC.sec, durationSec, 0.35);
-        const vocalCollision = Number((outVocal * inVocal).toFixed(3));
+        const hasRealVocalData = Boolean(
+          (outgoing.vocalCurve && outgoing.vocalCurve.length > 0) &&
+            (incoming.vocalCurve && incoming.vocalCurve.length > 0)
+        );
+        const outVocal = sampleCurveWindow(outgoing.vocalCurve, outStep, outC.sec, durationSec, 0);
+        const inVocal = sampleCurveWindow(incoming.vocalCurve, inStep, inC.sec, durationSec, 0);
+        const vocalCollision = hasRealVocalData ? Number((outVocal * inVocal).toFixed(3)) : 0;
 
         const outBass = sampleCurveWindow(outgoing.bassCurve, outStep, outC.sec, durationSec, 0.55);
         const inBass = sampleCurveWindow(incoming.bassCurve, inStep, inC.sec, durationSec, 0.55);
@@ -677,15 +692,15 @@ export function planDjTransition(options: {
         const inEnergy = sampleCurveWindow(incoming.energyCurve, inStep, inC.sec, durationSec, 0.7);
         const energyContinuity = 1 - Math.min(1, Math.abs(outEnergy - inEnergy));
 
-        // Vocal collision protection: NEVER duck outgoing Song A while A is still singing its chorus!
-        // Instead isolate/duck incoming Song B vocals until Bar 13 vocal handover, or loop B's clean instrumental groove.
+        // Vocal collision protection: only trigger when real analyzed vocal activity collides
         const earlyInVocal =
-          inC.isVocalIntro ||
-          inVocal >= 0.28 ||
-          (inC.firstVocalSec !== null && inC.firstVocalSec - inC.sec < durationSec * 0.55);
+          Boolean(incoming.vocalCurve && incoming.vocalCurve.length > 0) &&
+          (inC.isVocalIntro ||
+            inVocal >= 0.34 ||
+            (inC.firstVocalSec !== null && inC.firstVocalSec - inC.sec < durationSec * 0.5));
 
         let stemDuckTarget: StemDuckTarget = 'none';
-        if (vocalCollision >= 0.1 || earlyInVocal) {
+        if (vocalCollision >= 0.15 || (Boolean(incoming.hasVocalIntro) && inC.isVocalIntro)) {
           stemDuckTarget = 'incoming';
         }
 

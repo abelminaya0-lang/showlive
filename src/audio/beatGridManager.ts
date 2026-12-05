@@ -123,8 +123,17 @@ export function buildBeatGrid(
 
   const lpAlpha = Math.min(0.95, Math.max(0.01, (2 * Math.PI * 145) / sr));
   const midAlpha = Math.min(0.95, Math.max(0.02, (2 * Math.PI * 1800) / sr));
+  const envAlpha = Math.min(0.45, Math.max(0.001, (2 * Math.PI * 14) / sr));
   let lpState = 0;
   let midState = 0;
+  let eLow1 = 0;
+  let eLow2 = 0;
+  let eMid1 = 0;
+  let eMid2 = 0;
+  let eHigh1 = 0;
+  let eHigh2 = 0;
+  let eFull1 = 0;
+  let eFull2 = 0;
   let prevLow = 0;
   let prevFull = 0;
   let prevMid = 0;
@@ -144,24 +153,40 @@ export function buildBeatGrid(
     let sumMid = 0;
     let sumHigh = 0;
     let sumFull = 0;
+    let cnt = 0;
     for (let i = 0; i < hopSamples && base + i < buffer.length; i++) {
       const s = 0.5 * (ch0[base + i] + ch1[base + i]);
       lpState += lpAlpha * (s - lpState);
       midState += midAlpha * (s - midState);
       const midBand = midState - lpState;
       const highBand = s - midState;
-      sumLow += lpState * lpState;
-      sumMid += midBand * midBand;
-      sumHigh += highBand * highBand;
-      sumFull += s * s;
+
+      eLow1 += envAlpha * (lpState * lpState - eLow1);
+      eLow2 += envAlpha * (eLow1 - eLow2);
+      eMid1 += envAlpha * (midBand * midBand - eMid1);
+      eMid2 += envAlpha * (eMid1 - eMid2);
+      eHigh1 += envAlpha * (highBand * highBand - eHigh1);
+      eHigh2 += envAlpha * (eHigh1 - eHigh2);
+      eFull1 += envAlpha * (s * s - eFull1);
+      eFull2 += envAlpha * (eFull1 - eFull2);
+
+      sumLow += Math.max(0, eLow2);
+      sumMid += Math.max(0, eMid2);
+      sumHigh += Math.max(0, eHigh2);
+      sumFull += Math.max(0, eFull2);
+      cnt++;
     }
-    const lowRms = Math.sqrt(sumLow / hopSamples);
-    const midRms = Math.sqrt(sumMid / hopSamples);
-    const highRms = Math.sqrt(sumHigh / hopSamples);
-    const fullRms = Math.sqrt(sumFull / hopSamples);
-    const onset = Math.max(0, lowRms - prevLow) * 0.68 + Math.max(0, fullRms - prevFull) * 0.32;
-    const mOnset = Math.max(0, midRms - prevMid);
-    const hOnset = Math.max(0, highRms - prevHigh);
+    const denom = Math.max(1, cnt);
+    const lowRms = Math.sqrt(sumLow / denom);
+    const midRms = Math.sqrt(sumMid / denom);
+    const highRms = Math.sqrt(sumHigh / denom);
+    const fullRms = Math.sqrt(sumFull / denom);
+    const onset =
+      f === startFrame
+        ? 0
+        : Math.max(0, lowRms - prevLow) * 0.68 + Math.max(0, fullRms - prevFull) * 0.32;
+    const mOnset = f === startFrame ? 0 : Math.max(0, midRms - prevMid);
+    const hOnset = f === startFrame ? 0 : Math.max(0, highRms - prevHigh);
     prevLow = lowRms;
     prevFull = fullRms;
     prevMid = midRms;

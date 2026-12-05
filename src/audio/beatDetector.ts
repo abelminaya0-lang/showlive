@@ -108,42 +108,73 @@ export function detectTempoAndBeats(
 
     const alphaLow = Math.min(0.95, Math.max(0.01, (2 * Math.PI * 125) / sr));
     const alphaMid = Math.min(0.95, Math.max(0.02, (2 * Math.PI * 950) / sr));
+    // 2-pole ~14 Hz envelope smoother (tau ~11.5ms per pole) eliminates 40-150Hz sub-bass cycle aliasing against 5ms hop
+    const alphaEnv = Math.min(0.45, Math.max(0.001, (2 * Math.PI * 14) / sr));
     let lpLow = 0;
     let lpMid = 0;
+    let eLow1 = 0;
+    let eLow2 = 0;
+    let eMid1 = 0;
+    let eMid2 = 0;
+    let eHigh1 = 0;
+    let eHigh2 = 0;
 
     const lowEnv = new Float32Array(numFrames);
     const midEnv = new Float32Array(numFrames);
     const highEnv = new Float32Array(numFrames);
+    let maxBandRms = 0;
 
     for (let f = 0; f < numFrames; f++) {
       const base = segStartSample + f * hopSamples;
-      let sumLow = 0;
-      let sumMid = 0;
-      let sumHigh = 0;
+      let sumLowEnv = 0;
+      let sumMidEnv = 0;
+      let sumHighEnv = 0;
       for (let i = 0; i < hopSamples; i++) {
         const s = 0.5 * (ch0[base + i] + ch1[base + i]);
         lpLow += alphaLow * (s - lpLow);
         lpMid += alphaMid * (s - lpMid);
         const midSig = lpMid - lpLow;
         const highSig = s - lpMid;
-        sumLow += lpLow * lpLow;
-        sumMid += midSig * midSig;
-        sumHigh += highSig * highSig;
+
+        eLow1 += alphaEnv * (lpLow * lpLow - eLow1);
+        eLow2 += alphaEnv * (eLow1 - eLow2);
+        eMid1 += alphaEnv * (midSig * midSig - eMid1);
+        eMid2 += alphaEnv * (eMid1 - eMid2);
+        eHigh1 += alphaEnv * (highSig * highSig - eHigh1);
+        eHigh2 += alphaEnv * (eHigh1 - eHigh2);
+
+        sumLowEnv += Math.max(0, eLow2);
+        sumMidEnv += Math.max(0, eMid2);
+        sumHighEnv += Math.max(0, eHigh2);
       }
-      lowEnv[f] = Math.log1p(14 * Math.sqrt(sumLow / hopSamples));
-      midEnv[f] = Math.log1p(14 * Math.sqrt(sumMid / hopSamples));
-      highEnv[f] = Math.log1p(14 * Math.sqrt(sumHigh / hopSamples));
+      const rmsL = Math.sqrt(sumLowEnv / hopSamples);
+      const rmsM = Math.sqrt(sumMidEnv / hopSamples);
+      const rmsH = Math.sqrt(sumHighEnv / hopSamples);
+      if (rmsL > maxBandRms) maxBandRms = rmsL;
+      if (rmsM > maxBandRms) maxBandRms = rmsM;
+      if (rmsH > maxBandRms) maxBandRms = rmsH;
+      lowEnv[f] = Math.log1p(14 * rmsL);
+      midEnv[f] = Math.log1p(14 * rmsM);
+      highEnv[f] = Math.log1p(14 * rmsH);
     }
+
+    if (maxBandRms < 0.004) return null;
 
     const rawFlux = new Float32Array(numFrames);
     const rawKick = new Float32Array(numFrames);
+    let maxRawFlux = 0;
+    let sumRawFlux = 0;
     for (let f = 1; f < numFrames; f++) {
       const dLow = Math.max(0, lowEnv[f] - lowEnv[f - 1]);
       const dMid = Math.max(0, midEnv[f] - midEnv[f - 1]);
       const dHigh = Math.max(0, highEnv[f] - highEnv[f - 1]);
       rawKick[f] = dLow;
-      rawFlux[f] = dLow * 0.56 + dMid * 0.3 + dHigh * 0.14;
+      const rf = dLow * 0.56 + dMid * 0.3 + dHigh * 0.14;
+      rawFlux[f] = rf;
+      sumRawFlux += rf;
+      if (rf > maxRawFlux) maxRawFlux = rf;
     }
+    if (maxRawFlux < 0.012) return null;
 
     const winHalf = Math.max(6, Math.round(0.07 * hopRate));
     const flux = new Float32Array(numFrames);
@@ -171,7 +202,7 @@ export function detectTempoAndBeats(
     }
 
     const fluxStd = Math.sqrt(Math.max(0, fluxSq / numFrames - (fluxSum / numFrames) ** 2));
-    if (fluxStd < 1e-4) return null;
+    if (fluxStd < 0.0012) return null;
 
     const fMean = fluxSum / numFrames;
     const kMean = kickSum / numFrames;
@@ -202,12 +233,6 @@ export function detectTempoAndBeats(
       acKick[lag] = sumK / limit;
     }
 
-    let maxRawFlux = 0;
-    let sumRawFlux = 0;
-    for (let f = 0; f < numFrames; f++) {
-      sumRawFlux += rawFlux[f];
-      if (rawFlux[f] > maxRawFlux) maxRawFlux = rawFlux[f];
-    }
     const meanRawFlux = sumRawFlux / Math.max(1, numFrames);
     const fluxCrest = meanRawFlux > 1e-6 ? Math.min(1, (maxRawFlux / meanRawFlux - 1.5) / 8) : 0;
 
@@ -321,6 +346,8 @@ export function detectTempoAndBeats(
     coarseBestBpm * 2,
     (coarseBestBpm * 2) / 3,
     (coarseBestBpm * 3) / 2,
+    (coarseBestBpm * 3) / 4,
+    (coarseBestBpm * 4) / 3,
   ].filter((b) => b >= 66 && b <= 184);
 
   let chosenBpm = coarseBestBpm;
@@ -351,9 +378,20 @@ export function detectTempoAndBeats(
     if (
       Math.abs(rel - coarseBestBpm * (2 / 3)) < 1.5 &&
       rel >= 82 &&
-      rel <= 118 &&
+      rel <= 122 &&
       relMetrics.kick > baseMetrics.kick * 1.08 &&
       relMetrics.total > baseMetrics.total * 0.85
+    ) {
+      chosenBpm = rel;
+      break;
+    }
+    if (
+      Math.abs(rel - coarseBestBpm * 1.5) < 1.5 &&
+      coarseBestBpm < 82 &&
+      rel >= 86 &&
+      rel <= 138 &&
+      relMetrics.kick >= baseMetrics.kick * 0.96 &&
+      relMetrics.total >= baseMetrics.total * 0.85
     ) {
       chosenBpm = rel;
       break;
@@ -434,6 +472,9 @@ export function detectTempoAndBeats(
     const directGap = Math.abs(finalBpm - hint) / hint;
     const doubleGap = Math.abs(finalBpm * 2 - hint) / hint;
     const halfGap = Math.abs(finalBpm * 0.5 - hint) / hint;
+    const poly32Gap = Math.abs(finalBpm * 1.5 - hint) / hint;
+    const poly23Gap = Math.abs((finalBpm * 2) / 3 - hint) / hint;
+    const hintScore = hint >= 62 && hint <= 185 ? scoreCandidateBpm(hint).total : -1;
 
     if (directGap <= 0.03) {
       // Tag agrees closely with real audio tempo
@@ -441,25 +482,19 @@ export function detectTempoAndBeats(
       if (!isVariableTempo && Math.abs(finalBpm - hint) <= 0.65) {
         finalBpm = hint;
       }
-    } else if (doubleGap <= 0.035 && hint <= 185) {
-      // Audio tempogram chose half-time (e.g. 70 instead of 140), verify tempogram support at 2x
-      const hintScore = scoreCandidateBpm(hint).total;
-      if (hintScore >= fineBestScore * 0.68) {
+    } else if (
+      (doubleGap <= 0.035 || halfGap <= 0.035 || poly32Gap <= 0.035 || poly23Gap <= 0.035) &&
+      hint >= 62 &&
+      hint <= 185
+    ) {
+      if (hintScore >= fineBestScore * 0.65) {
         finalBpm = hint;
         tagCrossCheck = 'octave-corrected';
       } else {
         tagCrossCheck = 'rejected-tag';
       }
-    } else if (halfGap <= 0.035 && hint >= 64) {
-      const hintScore = scoreCandidateBpm(hint).total;
-      if (hintScore >= fineBestScore * 0.68) {
-        finalBpm = hint;
-        tagCrossCheck = 'octave-corrected';
-      } else {
-        tagCrossCheck = 'rejected-tag';
-      }
-    } else if (bpmConfidence < 0.35) {
-      // Weak audio pulse (e.g. acoustic ballad) -> accept hint cautiously
+    } else if (bpmConfidence < 0.48 || (hintScore > 0 && hintScore >= fineBestScore * 0.82)) {
+      // Weak audio pulse or tempogram strongly supports hint -> accept hint cautiously
       finalBpm = hint;
       tagCrossCheck = 'confirmed';
     } else {

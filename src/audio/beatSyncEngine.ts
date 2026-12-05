@@ -124,7 +124,13 @@ export function evaluateTempoCompatibility(options: {
   // Unreliable beatgrid or melodic drumless audio: never force continuous beatmatching
   if (eitherFreeMelodic || minConf < 0.34) {
     return {
-      sync: { ...sync, compatible: false, ratio: 1 },
+      sync: {
+        ...sync,
+        compatible: false,
+        ratio: 1,
+        targetBpm: Math.round(incomingBpm),
+        label: `${Math.round(outgoingBpm)} → ${Math.round(incomingBpm)} BPM (Frase)`,
+      },
       tier: '>10%',
       pctDiffAbs,
       beatSyncAllowed: false,
@@ -155,14 +161,20 @@ export function evaluateTempoCompatibility(options: {
       };
     }
     return {
-      sync: { ...sync, compatible: false, ratio: 1 },
+      sync: {
+        ...sync,
+        compatible: false,
+        ratio: 1,
+        targetBpm: Math.round(incomingBpm),
+        label: `${Math.round(outgoingBpm)} → ${Math.round(incomingBpm)} BPM (Frase)`,
+      },
       tier: '>10%',
       pctDiffAbs,
       beatSyncAllowed: false,
       tempoTransitionAllowed: false,
       stretchQuality: 0.96,
       recommendedMaxBars: 4,
-      reason: 'Diferencia excesiva sobre relación doble/mitad: usando efecto estratégico natural',
+      reason: 'Diferencia excesiva sobre relación doble/mitad: transición limpia por frase',
     };
   }
 
@@ -171,7 +183,13 @@ export function evaluateTempoCompatibility(options: {
     const canTempoBridge =
       closestRawGap <= 0.16 && minConf >= 0.48 && grooveCompatibility >= 0.64;
     return {
-      sync: { ...sync, compatible: false, ratio: 1 },
+      sync: {
+        ...sync,
+        compatible: false,
+        ratio: 1,
+        targetBpm: Math.round(incomingBpm),
+        label: `${Math.round(outgoingBpm)} → ${Math.round(incomingBpm)} BPM (Frase)`,
+      },
       tier: '>10%',
       pctDiffAbs,
       beatSyncAllowed: false,
@@ -214,7 +232,15 @@ export function evaluateTempoCompatibility(options: {
     // 6% – 10%: Evaluate rhythmic quality strictly before allowing a short blend
     const rhythmPasses = minConf >= 0.45 && grooveCompatibility >= 0.62;
     return {
-      sync: rhythmPasses ? sync : { ...sync, compatible: false, ratio: 1 },
+      sync: rhythmPasses
+        ? sync
+        : {
+            ...sync,
+            compatible: false,
+            ratio: 1,
+            targetBpm: Math.round(incomingBpm),
+            label: `${Math.round(outgoingBpm)} → ${Math.round(incomingBpm)} BPM (Frase)`,
+          },
       tier: '6-10%',
       pctDiffAbs,
       beatSyncAllowed: rhythmPasses,
@@ -225,7 +251,7 @@ export function evaluateTempoCompatibility(options: {
       recommendedMaxBars: rhythmPasses ? 4 : 3,
       reason: rhythmPasses
         ? `Diferencia 6–10% (${pctDiffAbs}%): compatibilidad rítmica aprobada para mezcla corta`
-        : `Diferencia 6–10% (${pctDiffAbs}%): prefiriendo efecto/corte limpio para evitar deformación vocal`,
+        : `Diferencia 6–10% (${pctDiffAbs}%): mezcla limpia por frase para preservar voz y pegada`,
     };
   }
 
@@ -234,7 +260,13 @@ export function evaluateTempoCompatibility(options: {
     closestRawGap <= 0.16 && minConf >= 0.48 && grooveCompatibility >= 0.64;
 
   return {
-    sync: { ...sync, compatible: false, ratio: 1 },
+    sync: {
+      ...sync,
+      compatible: false,
+      ratio: 1,
+      targetBpm: Math.round(incomingBpm),
+      label: `${Math.round(outgoingBpm)} → ${Math.round(incomingBpm)} BPM (Frase)`,
+    },
     tier: '>10%',
     pctDiffAbs,
     beatSyncAllowed: false,
@@ -243,7 +275,7 @@ export function evaluateTempoCompatibility(options: {
     recommendedMaxBars: canTempoBridge ? 4 : 2,
     reason: canTempoBridge
       ? `Salto de tempo (>10%): puente gradual controlado`
-      : `Diferencia >10% (${Math.round(outgoingBpm)}→${Math.round(incomingBpm)} BPM): transición estratégica FX/Echo/Drop a tempo natural`,
+      : `Diferencia >10% (${Math.round(outgoingBpm)}→${Math.round(incomingBpm)} BPM): transición limpia por frase a tempo natural`,
   };
 }
 
