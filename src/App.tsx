@@ -1517,7 +1517,7 @@ export default function App() {
           id: `drive-${entry.driveFile.id}`,
           name: entry.driveFile.name,
           bpm: calibratedBpm,
-          musicalKey: cachedMeta?.musicalKey ?? analysis?.detectedKey,
+          musicalKey: analysis?.detectedKey ?? cachedMeta?.musicalKey,
           camelotCode: analysis?.camelotCode,
           durationSec,
           sourceType: 'file',
@@ -3358,6 +3358,14 @@ export default function App() {
   };
 
   const handleChangeSource = (deckId: DeckId, source: DeckSource) => {
+    if (source !== 'local') {
+      const el = audioEngine.getDeckMediaElement(deckId);
+      if (el && !el.paused) {
+        el.pause();
+      }
+      audioEngine.stopDeckIntroLoop(deckId);
+      audioEngine.setDeckAutoControlled(deckId, false);
+    }
     setDeck(deckId, (prev) => ({ ...prev, source, isPlaying: false }));
   };
 
@@ -4231,12 +4239,17 @@ export default function App() {
           return items.slice(0, 16);
         });
 
-      const fastestItems = await Promise.any([
-        backendTask,
-        fetchPipedMirror('https://api.piped.private.coffee'),
-        fetchPipedMirror('https://pipedapi.ducks.party'),
-      ]);
-      setYtResults(fastestItems);
+      let resolvedItems: YouTubeSearchResult[] | null = null;
+      try {
+        resolvedItems = await backendTask;
+      } catch {
+        // Fallback to browser CORS Piped mirrors only if backend endpoint fails
+        resolvedItems = await Promise.any([
+          fetchPipedMirror('https://api.piped.private.coffee'),
+          fetchPipedMirror('https://pipedapi.ducks.party'),
+        ]);
+      }
+      setYtResults(resolvedItems);
     } catch {
       setYtError(
         'No se pudieron obtener resultados en este momento. Intenta de nuevo o pega la URL del video.'
@@ -4248,6 +4261,12 @@ export default function App() {
 
   const handleLoadYoutubeToDeck = (video: YouTubeSearchResult, deckId: DeckId) => {
     deckConsumedRef.current[deckId] = false;
+    const el = audioEngine.getDeckMediaElement(deckId);
+    if (el && !el.paused) {
+      el.pause();
+    }
+    audioEngine.stopDeckIntroLoop(deckId);
+    audioEngine.setDeckAutoControlled(deckId, false);
     setDeck(deckId, (prev) => ({
       ...prev,
       source: 'youtube',
@@ -4480,7 +4499,7 @@ export default function App() {
         id: `drive-${file.id}`,
         name: file.name,
         bpm: calibratedBpm,
-        musicalKey: cachedMeta?.musicalKey ?? analysis?.detectedKey,
+        musicalKey: analysis?.detectedKey ?? cachedMeta?.musicalKey,
         camelotCode: analysis?.camelotCode,
         durationSec,
         sourceType: 'file',

@@ -234,6 +234,7 @@ class ShowLiveAudioEngine {
   private waveformListeners = new Set<() => void>();
   private bufferWaveformCache = new WeakMap<AudioBuffer, DeckWaveformData>();
   private bufferAnalysisCache = new WeakMap<AudioBuffer, AudioAnalysisSummary>();
+  private mediaSourceMap = new WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>();
   private activePadSources = new Map<number, AudioBufferSourceNode[]>();
   private activeLoopPadIds = new Set<number>();
   private deckLoops: Record<
@@ -573,15 +574,25 @@ class ShowLiveAudioEngine {
       return;
     }
     try {
-      if (graph.sourceNode) {
+      if (graph.sourceNode && graph.sourceNode !== this.mediaSourceMap.get(mediaEl)) {
         graph.sourceNode.disconnect();
       }
-      const source = ctx.createMediaElementSource(mediaEl);
+      let source = this.mediaSourceMap.get(mediaEl);
+      if (!source) {
+        source = ctx.createMediaElementSource(mediaEl);
+        this.mediaSourceMap.set(mediaEl, source);
+      } else {
+        try {
+          source.disconnect();
+        } catch {
+          // Ignore disconnect errors if not currently connected
+        }
+      }
       source.connect(graph.pitchShifter.input);
       graph.mediaEl = mediaEl;
       graph.sourceNode = source;
     } catch {
-      // Element already connected in StrictMode double-mount
+      // Ignore unexpected media source binding error
     }
   }
 

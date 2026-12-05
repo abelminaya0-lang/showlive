@@ -80,16 +80,16 @@ export function setCachedDriveTrackAnalysis(
   driveAnalysisMetaCache.set(normalizedId, {
     ...prev,
     ...patch,
-    bpm: prev.bpm || patch.bpm,
-    musicalKey: prev.musicalKey || patch.musicalKey,
-    introStartSec: prev.introStartSec ?? patch.introStartSec,
-    mixInCueSec: prev.mixInCueSec ?? patch.mixInCueSec,
-    outroStartSec: prev.outroStartSec ?? patch.outroStartSec,
-    beatOffsetSec: prev.beatOffsetSec ?? patch.beatOffsetSec,
-    barOffsetSec: prev.barOffsetSec ?? patch.barOffsetSec,
-    coroStartSec: prev.coroStartSec ?? patch.coroStartSec,
-    coroMixOutSec: prev.coroMixOutSec ?? patch.coroMixOutSec,
-    coroDropInSec: prev.coroDropInSec ?? patch.coroDropInSec,
+    bpm: patch.bpm && patch.bpm > 0 ? patch.bpm : prev.bpm,
+    musicalKey: patch.musicalKey || prev.musicalKey,
+    introStartSec: patch.introStartSec ?? prev.introStartSec,
+    mixInCueSec: patch.mixInCueSec ?? prev.mixInCueSec,
+    outroStartSec: patch.outroStartSec ?? prev.outroStartSec,
+    beatOffsetSec: patch.beatOffsetSec ?? prev.beatOffsetSec,
+    barOffsetSec: patch.barOffsetSec ?? prev.barOffsetSec,
+    coroStartSec: patch.coroStartSec ?? prev.coroStartSec,
+    coroMixOutSec: patch.coroMixOutSec ?? prev.coroMixOutSec,
+    coroDropInSec: patch.coroDropInSec ?? prev.coroDropInSec,
   });
 }
 

@@ -64,9 +64,15 @@ export const AiLyricsModal: React.FC<AiLyricsModalProps> = ({
           model: aiConfig.model,
         }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
       if (!res.ok) {
-        throw new Error(data.error || 'Error al generar Letra IA.');
+        throw new Error(data.error || `Error al generar Letra IA (${res.status}).`);
       }
       const nextLines: LyricLine[] = Array.isArray(data.lines) ? data.lines : [];
       setLines(nextLines);
@@ -252,9 +258,15 @@ export const StemSeparatorModal: React.FC<StemSeparatorModalProps> = ({
           model: aiConfig.model,
         }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
       if (!res.ok) {
-        throw new Error(data.error || 'No se pudo analizar la pista con IA.');
+        throw new Error(data.error || `No se pudo analizar la pista con IA (${res.status}).`);
       }
       setAiAnalysis(data);
       if (data.recommendedEq) {

@@ -333,12 +333,24 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
       } else if (!audioEngine.isDeckAutoControlled(deck.id)) {
         el.pause();
       }
-    } else if (deck.source === 'youtube' && ytIframeRef.current?.contentWindow) {
-      const cmd = deck.isPlaying ? 'playVideo' : 'pauseVideo';
-      ytIframeRef.current.contentWindow.postMessage(
-        JSON.stringify({ event: 'command', func: cmd, args: [] }),
-        '*'
-      );
+    } else {
+      const el = mediaRef.current;
+      if (el && !el.paused) {
+        el.pause();
+      }
+      if (introLoopActiveRef.current) {
+        audioEngine.stopDeckIntroLoop(deck.id);
+        introLoopActiveRef.current = false;
+        setIntroLoopActive(false);
+        setIntroLoopWindow(null);
+      }
+      if (deck.source === 'youtube' && ytIframeRef.current?.contentWindow) {
+        const cmd = deck.isPlaying ? 'playVideo' : 'pauseVideo';
+        ytIframeRef.current.contentWindow.postMessage(
+          JSON.stringify({ event: 'command', func: cmd, args: [] }),
+          '*'
+        );
+      }
     }
   }, [deck.isPlaying, deck.source, resolvedUrl, deck.id, deck.track?.id]);
 
@@ -1365,6 +1377,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                   : 'hidden'
               }
               onTimeUpdate={(e) => {
+                if (deck.source !== 'local') return;
                 const el = e.currentTarget;
                 if (pendingSeekRef.current !== null && el.readyState >= 1) {
                   const target = pendingSeekRef.current;
@@ -1392,9 +1405,15 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                     el.currentTime = target;
                   }
                 }
-                onTimeUpdate(el.currentTime, el.duration || deck.track?.durationSec || 0);
+                if (deck.source === 'local') {
+                  onTimeUpdate(el.currentTime, el.duration || deck.track?.durationSec || 0);
+                }
               }}
               onPlay={(e) => {
+                if (deck.source !== 'local') {
+                  e.currentTarget.pause();
+                  return;
+                }
                 if (audioEngine.isDeckAutoControlled(deck.id)) return;
                 const el = e.currentTarget;
                 const rate = deck.playbackRate ?? 1;
@@ -1411,7 +1430,10 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                   attemptAudioRecovery(resolvedUrl, deck.track.id, deck.track.name);
                 }
               }}
-              onEnded={onEnded}
+              onEnded={() => {
+                if (deck.source !== 'local') return;
+                onEnded();
+              }}
             />
           )}
 

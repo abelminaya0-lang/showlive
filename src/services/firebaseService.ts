@@ -13,7 +13,7 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { ADMIN_EMAIL, OperationType, db, handleFirestoreError } from '../firebase';
+import { ADMIN_EMAIL, OperationType, db, handleFirestoreError, logFirestoreError } from '../firebase';
 import {
   AccessLog,
   AccessRequest,
@@ -86,15 +86,16 @@ export function subscribeClientAccess(
       });
     },
     (error) => {
+      logFirestoreError(error, OperationType.GET, path);
       if (onError) onError(error);
-      handleFirestoreError(error, OperationType.GET, path);
     }
   );
 }
 
 export function subscribeMyAccessRequest(
   uid: string,
-  onData: (req: AccessRequest | null) => void
+  onData: (req: AccessRequest | null) => void,
+  onError?: (err: unknown) => void
 ): () => void {
   const path = `accessRequests/${uid}`;
   return onSnapshot(
@@ -116,7 +117,9 @@ export function subscribeMyAccessRequest(
       });
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
+      logFirestoreError(error, OperationType.GET, path);
+      onData(null);
+      if (onError) onError(error);
     }
   );
 }
@@ -229,7 +232,8 @@ export async function ensureAdminClientRecord(user: User): Promise<void> {
 
 // --- Admin Subscriptions & Mutations ---
 export function subscribeAllClients(
-  onData: (clients: AuthorizedClient[]) => void
+  onData: (clients: AuthorizedClient[]) => void,
+  onError?: (err: unknown) => void
 ): () => void {
   const path = 'clients';
   const q = query(collection(db, 'clients'), orderBy('createdAt', 'desc'));
@@ -259,13 +263,15 @@ export function subscribeAllClients(
       onData(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      logFirestoreError(error, OperationType.LIST, path);
+      if (onError) onError(error);
     }
   );
 }
 
 export function subscribeAccessRequests(
-  onData: (requests: AccessRequest[]) => void
+  onData: (requests: AccessRequest[]) => void,
+  onError?: (err: unknown) => void
 ): () => void {
   const path = 'accessRequests';
   const q = query(collection(db, 'accessRequests'), orderBy('requestedAt', 'desc'));
@@ -287,13 +293,15 @@ export function subscribeAccessRequests(
       onData(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      logFirestoreError(error, OperationType.LIST, path);
+      if (onError) onError(error);
     }
   );
 }
 
 export function subscribeAccessLogs(
-  onData: (logs: AccessLog[]) => void
+  onData: (logs: AccessLog[]) => void,
+  onError?: (err: unknown) => void
 ): () => void {
   const path = 'accessLogs';
   const q = query(
@@ -317,7 +325,8 @@ export function subscribeAccessLogs(
       onData(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      logFirestoreError(error, OperationType.LIST, path);
+      if (onError) onError(error);
     }
   );
 }
