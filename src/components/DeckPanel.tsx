@@ -1547,7 +1547,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
                 </div>
               )}
               {deck.showLyricsOverlay && lyrics.length > 0 && (
-                <div className="relative z-10 px-3 xl:px-4 py-2.5 xl:py-3 text-center bg-gradient-to-t from-black/90 via-black/60 to-transparent mt-auto">
+                <div className="relative z-10 px-3 xl:px-4 py-2.5 xl:py-3 text-center bg-gradient-to-t from-black/90 via-black/60 to-transparent mt-auto uppercase">
                   {activeLyricIdx > 0 && (
                     <p className="text-xs xl:text-[11px] text-slate-400 truncate">
                       {lyrics[activeLyricIdx - 1]?.text}

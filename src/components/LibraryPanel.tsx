@@ -343,7 +343,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
   }, [ytResults, karaokeOnly]);
 
   return (
-    <div className="flex-1 min-w-0 bg-[#101218] border border-white/15 rounded-lg flex flex-col md:flex-row overflow-hidden">
+    <div className="flex-1 min-w-0 bg-[#101218] border border-white/15 rounded-lg flex flex-col md:flex-row overflow-hidden uppercase [&_button:not(.gsi-material-button)]:uppercase">
       {/* Left Sidebar (Desktop & Tablet) / Top Compact Bar (Phone): LIBRARY & PLAYLISTS */}
       <aside className="w-full md:w-[144px] lg:w-[166px] xl:w-[195px] shrink-0 bg-[#0A0B0F] border-b md:border-b-0 md:border-r border-white/10 p-2.5 md:p-2 xl:p-2.5 flex flex-col gap-2 md:gap-3 xl:gap-4 select-none overflow-y-auto max-h-[155px] md:max-h-none">
         <div className="flex md:flex-col items-center md:items-stretch justify-between gap-2">
@@ -450,7 +450,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                 value={newPlaylistName}
                 onChange={(e) => setNewPlaylistName(e.target.value)}
                 placeholder="Nombre carpeta..."
-                className="w-full px-2 py-1 text-xs rounded bg-[#141824] border border-[#F4256A]/50 text-white focus:outline-none"
+                className="w-full px-2 py-1 text-xs rounded bg-[#141824] border border-[#F4256A]/50 text-white focus:outline-none normal-case"
               />
             </form>
           )}
@@ -655,7 +655,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                     value={searchFilter}
                     onChange={(e) => setSearchFilter(e.target.value)}
                     placeholder="Filtrar pista..."
-                    className="pl-7 pr-2.5 py-1.5 md:py-1 w-full md:w-28 lg:w-36 xl:w-44 rounded bg-[#0A0B0F] border border-white/15 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-[#22D3EE]"
+                    className="pl-7 pr-2.5 py-1.5 md:py-1 w-full md:w-28 lg:w-36 xl:w-44 rounded bg-[#0A0B0F] border border-white/15 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-[#22D3EE] normal-case"
                   />
                 </div>
               </div>
@@ -1174,7 +1174,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                     value={ytQuery}
                     onChange={(e) => setYtQuery(e.target.value)}
                     placeholder="Buscar canción..."
-                    className="flex-1 min-w-0 py-1 bg-transparent text-xs sm:text-sm text-white placeholder:text-slate-500 focus:outline-none"
+                    className="flex-1 min-w-0 py-1 bg-transparent text-xs sm:text-sm text-white placeholder:text-slate-500 focus:outline-none normal-case"
                   />
                   <button
                     type="button"
@@ -1383,7 +1383,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                         value={driveQuery}
                         onChange={(e) => setDriveQuery(e.target.value)}
                         placeholder="Buscar canción o artista en tu Google Drive..."
-                        className="flex-1 min-w-0 py-0.5 bg-transparent text-xs sm:text-sm text-white placeholder:text-slate-500 focus:outline-none"
+                        className="flex-1 min-w-0 py-0.5 bg-transparent text-xs sm:text-sm text-white placeholder:text-slate-500 focus:outline-none normal-case"
                       />
                       {driveQuery && (
                         <button
