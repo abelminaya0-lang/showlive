@@ -345,9 +345,9 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
   return (
     <div className="flex-1 min-w-0 bg-[#101218] border border-white/15 rounded-lg flex flex-col md:flex-row overflow-hidden uppercase [&_button:not(.gsi-material-button)]:uppercase">
       {/* Left Sidebar (Desktop & Tablet) / Top Compact Bar (Phone): LIBRARY & PLAYLISTS */}
-      <aside className="w-full md:w-[144px] lg:w-[166px] xl:w-[195px] shrink-0 bg-[#0A0B0F] border-b md:border-b-0 md:border-r border-white/10 p-2.5 md:p-2 xl:p-2.5 flex flex-col gap-2 md:gap-3 xl:gap-4 select-none overflow-y-auto max-h-[155px] md:max-h-none">
+      <aside className="w-full md:w-[144px] lg:w-[166px] xl:w-[195px] shrink-0 bg-[#0A0B0F] border-b md:border-b-0 md:border-r border-white/10 p-2.5 md:p-2 xl:p-2.5 flex flex-col gap-2 md:gap-2 2xl:gap-4 select-none overflow-y-auto max-h-[155px] md:max-h-none">
         <div className="flex md:flex-col items-center md:items-stretch justify-between gap-2">
-          <p className="hidden md:block text-[10px] font-extrabold tracking-wider uppercase text-[#FACC15] px-2 mb-1">
+          <p className="hidden md:block text-[10px] font-extrabold tracking-wider uppercase text-[#FACC15] px-2 mb-0.5 2xl:mb-1">
             Library
           </p>
           <div className="flex md:flex-col gap-1.5 md:gap-1 flex-1 md:flex-none">
@@ -357,7 +357,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                 onSelectTab('local');
                 onSelectPlaylist(null);
               }}
-              className={`flex-1 md:flex-none min-h-[38px] md:min-h-0 flex items-center justify-center md:justify-start gap-1.5 md:gap-1.5 xl:gap-2 px-2.5 md:px-2 xl:px-2.5 py-2 rounded-md text-xs font-bold transition-all cursor-pointer ${
+              className={`flex-1 md:flex-none min-h-[38px] md:min-h-0 flex items-center justify-center md:justify-start gap-1.5 md:gap-1.5 xl:gap-2 px-2.5 md:px-2 xl:px-2.5 py-2 md:py-1.5 2xl:py-2 rounded-md text-xs font-bold transition-all cursor-pointer ${
                 activeTab === 'local' && !selectedPlaylistId
                   ? 'bg-[#141720] border-2 border-[#22D3EE] text-[#22D3EE] shadow-[0_0_12px_rgba(34,211,238,0.2)]'
                   : 'text-slate-300 hover:bg-white/5 border border-transparent'
@@ -370,7 +370,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
             <button
               type="button"
               onClick={() => onSelectTab('autodj')}
-              className={`flex-1 md:flex-none min-h-[38px] md:min-h-0 flex items-center justify-center md:justify-between gap-1.5 md:gap-1.5 xl:gap-2 px-2.5 md:px-2 xl:px-2.5 py-2 rounded-md text-xs font-bold transition-all cursor-pointer ${
+              className={`flex-1 md:flex-none min-h-[38px] md:min-h-0 flex items-center justify-center md:justify-between gap-1.5 md:gap-1.5 xl:gap-2 px-2.5 md:px-2 xl:px-2.5 py-2 md:py-1.5 2xl:py-2 rounded-md text-xs font-bold transition-all cursor-pointer ${
                 activeTab === 'autodj'
                   ? 'bg-[#141720] border-2 border-[#FACC15] text-[#FACC15] shadow-[0_0_12px_rgba(250,204,21,0.22)]'
                   : 'text-slate-300 hover:bg-white/5 border border-transparent'
@@ -391,7 +391,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
             <button
               type="button"
               onClick={() => onSelectTab('youtube')}
-              className={`flex-1 md:flex-none min-h-[38px] md:min-h-0 flex items-center justify-center md:justify-start gap-1.5 md:gap-1.5 xl:gap-2 px-2.5 md:px-2 xl:px-2.5 py-2 rounded-md text-xs font-bold transition-all cursor-pointer ${
+              className={`flex-1 md:flex-none min-h-[38px] md:min-h-0 flex items-center justify-center md:justify-start gap-1.5 md:gap-1.5 xl:gap-2 px-2.5 md:px-2 xl:px-2.5 py-2 md:py-1.5 2xl:py-2 rounded-md text-xs font-bold transition-all cursor-pointer ${
                 activeTab === 'youtube'
                   ? 'bg-[#141720] border-2 border-[#EC287B] text-[#EC287B] shadow-[0_0_12px_rgba(236,40,123,0.25)]'
                   : 'text-slate-300 hover:bg-white/5 border border-transparent'
@@ -404,7 +404,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
             <button
               type="button"
               onClick={() => onSelectTab('drive')}
-              className={`flex-1 md:flex-none min-h-[38px] md:min-h-0 flex items-center justify-center md:justify-start gap-1.5 md:gap-1.5 xl:gap-2 px-2.5 md:px-2 xl:px-2.5 py-2 rounded-md text-xs font-bold transition-all cursor-pointer ${
+              className={`flex-1 md:flex-none min-h-[38px] md:min-h-0 flex items-center justify-center md:justify-start gap-1.5 md:gap-1.5 xl:gap-2 px-2.5 md:px-2 xl:px-2.5 py-2 md:py-1.5 2xl:py-2 rounded-md text-xs font-bold transition-all cursor-pointer ${
                 activeTab === 'drive'
                   ? 'bg-[#141720] border-2 border-[#34D399] text-[#34D399] shadow-[0_0_12px_rgba(52,211,153,0.25)]'
                   : 'text-slate-300 hover:bg-white/5 border border-transparent'
@@ -498,7 +498,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
           </div>
 
           {/* Import Local Folder button (Desktop) */}
-          <div className="hidden md:block mt-auto pt-3 border-t border-white/10">
+          <div className="hidden md:block mt-auto pt-2 2xl:pt-3 border-t border-white/10">
             <button
               type="button"
               onClick={() => folderInputRef.current?.click()}

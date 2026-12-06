@@ -16,29 +16,62 @@ export interface PersistedLibraryState {
 let dbPromise: Promise<IDBDatabase> | null = null;
 
 function openDb(): Promise<IDBDatabase> {
+  if (typeof indexedDB === 'undefined') {
+    return Promise.reject(new Error('IndexedDB unavailable'));
+  }
   if (!dbPromise) {
     dbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, DB_VERSION);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(BLOB_STORE)) {
-          db.createObjectStore(BLOB_STORE);
-        }
-        if (!db.objectStoreNames.contains(ANALYSIS_STORE)) {
-          db.createObjectStore(ANALYSIS_STORE);
-        }
-      };
-      req.onsuccess = () => {
-        const db = req.result;
-        db.onclose = () => {
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
           dbPromise = null;
+          reject(new Error('IndexedDB open timeout'));
+        }
+      }, 1500);
+      try {
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(BLOB_STORE)) {
+            db.createObjectStore(BLOB_STORE);
+          }
+          if (!db.objectStoreNames.contains(ANALYSIS_STORE)) {
+            db.createObjectStore(ANALYSIS_STORE);
+          }
         };
-        resolve(db);
-      };
-      req.onerror = () => {
-        dbPromise = null;
-        reject(req.error);
-      };
+        req.onsuccess = () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          const db = req.result;
+          db.onclose = () => {
+            dbPromise = null;
+          };
+          resolve(db);
+        };
+        req.onerror = () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          dbPromise = null;
+          reject(req.error);
+        };
+        req.onblocked = () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          dbPromise = null;
+          reject(new Error('IndexedDB blocked'));
+        };
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          dbPromise = null;
+          reject(err);
+        }
+      }
     });
   }
   return dbPromise;
@@ -250,15 +283,21 @@ export async function loadPersistedState(
     if (!raw) return null;
     const parsed = JSON.parse(raw) as PersistedLibraryState;
 
-    const tracks = parsed.tracks || [];
-    const banks = parsed.samplerBanks || [];
+    const playlists = Array.isArray(parsed.playlists) ? parsed.playlists : [];
+    const tracks = Array.isArray(parsed.tracks) ? parsed.tracks : [];
+    const banks = Array.isArray(parsed.samplerBanks)
+      ? parsed.samplerBanks.filter((b) => b && typeof b.id === 'string' && Array.isArray(b.pads))
+      : [];
     const rehydratedBanks = await rehydrateSamplerBanks(banks);
 
     return {
-      playlists: parsed.playlists || [],
+      playlists,
       tracks,
       samplerBanks: rehydratedBanks,
-      activeBankId: parsed.activeBankId || rehydratedBanks[0]?.id || '',
+      activeBankId:
+        typeof parsed.activeBankId === 'string' && parsed.activeBankId
+          ? parsed.activeBankId
+          : rehydratedBanks[0]?.id || '',
     };
   } catch {
     return null;

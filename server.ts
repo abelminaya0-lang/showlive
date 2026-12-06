@@ -284,8 +284,39 @@ Devuelve el género probable, BPM estimado, tonalidad musical, recomendación de
 
   if (process.env.NODE_ENV === "production") {
     const distPath = path.resolve(__dirname, "dist");
-    app.use(express.static(distPath));
-    app.get("*", (_req, res) => {
+    app.use(
+      "/assets",
+      express.static(path.join(distPath, "assets"), {
+        maxAge: "1y",
+        immutable: true,
+        fallthrough: false,
+      }),
+      (_err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+        return res.status(404).end();
+      }
+    );
+    app.use(
+      express.static(distPath, {
+        index: false,
+        cacheControl: false,
+        setHeaders(res, filePath) {
+          if (
+            filePath.endsWith("index.html") ||
+            filePath.endsWith("sw.js") ||
+            filePath.endsWith("manifest.webmanifest")
+          ) {
+            res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+          } else {
+            res.setHeader("Cache-Control", "public, max-age=3600");
+          }
+        },
+      })
+    );
+    app.get("*", (req, res) => {
+      if (/\.(js|mjs|css|map|wasm|png|svg|ico|woff2?)$/i.test(req.path)) {
+        return res.status(404).end();
+      }
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
       res.sendFile(path.join(distPath, "index.html"));
     });
   } else {

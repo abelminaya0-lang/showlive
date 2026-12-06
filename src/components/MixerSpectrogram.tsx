@@ -296,7 +296,7 @@ export const MixerSpectrogram: React.FC<MixerSpectrogramProps> = ({ compact = fa
   }, []);
 
   return (
-    <div className="w-full shrink-0 rounded-md bg-[#07090D] border border-white/15 px-1.5 xl:px-2 py-0.5 xl:py-1.5 flex flex-col gap-0.5 xl:gap-1 shadow-inner">
+    <div className="w-full shrink-0 rounded-md bg-[#07090D] border border-white/15 px-1.5 xl:px-2 py-0.5 xl:py-1 2xl:py-1.5 flex flex-col gap-0.5 2xl:gap-1 shadow-inner">
       {/* Header row: Title + Mode Toggle */}
       <div className="flex items-center justify-between gap-1.5 leading-none">
         <div className="flex items-center gap-1.5">
@@ -320,7 +320,7 @@ export const MixerSpectrogram: React.FC<MixerSpectrogramProps> = ({ compact = fa
       <div
         ref={containerRef}
         className={`w-full relative rounded-[4px] overflow-hidden border border-white/10 bg-[#07090D] ${
-          compact ? 'h-[30px]' : 'h-[36px] md:h-[20px] lg:h-[22px] xl:h-[44px]'
+          compact ? 'h-[30px]' : 'h-[34px] md:h-[20px] lg:h-[22px] xl:h-[28px] 2xl:h-[42px]'
         }`}
       >
         <canvas ref={canvasRef} className="block w-full h-full" />

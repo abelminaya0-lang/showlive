@@ -169,8 +169,8 @@ export const SamplerPanel: React.FC<SamplerPanelProps> = ({
     );
   }
 
-  const bankAPads = activeBank?.pads.slice(0, 16) || [];
-  const bankBPads = activeBank?.pads.slice(16, 32) || [];
+  const bankAPads = (activeBank?.pads || []).slice(0, 16);
+  const bankBPads = (activeBank?.pads || []).slice(16, 32);
 
   const renderPadGrid = (pads: SamplerPad[], title: string) => (
     <div className="flex flex-col gap-1.5 flex-1 min-w-0">
@@ -179,7 +179,7 @@ export const SamplerPanel: React.FC<SamplerPanelProps> = ({
       </p>
       <div
         className={`grid grid-cols-4 ${
-          isFullPadsView ? 'gap-2.5 flex-1' : 'gap-1.5 md:gap-1.5 lg:gap-2 xl:gap-1.5'
+          isFullPadsView ? 'gap-2.5 flex-1' : 'gap-1.5 xl:gap-1 2xl:gap-1.5'
         }`}
       >
         {pads.map((pad) => {
@@ -218,7 +218,7 @@ export const SamplerPanel: React.FC<SamplerPanelProps> = ({
               className={`relative rounded-md border transition-all flex flex-col items-center justify-center p-1 select-none cursor-pointer overflow-hidden ${
                 isFullPadsView
                   ? 'min-h-[76px] md:min-h-[90px] xl:min-h-[76px]'
-                  : 'h-14 md:h-[58px] lg:h-[54px] xl:h-[52px]'
+                  : 'h-14 md:h-[50px] lg:h-[48px] xl:h-[42px] 2xl:h-[52px]'
               } ${
                 isLooping
                   ? 'ring-2 ring-[#22D3EE] border-white shadow-[0_0_20px_rgba(34,211,238,0.85)] animate-pulse'
@@ -306,9 +306,9 @@ export const SamplerPanel: React.FC<SamplerPanelProps> = ({
       )}
 
       {/* Main Sampler Chassis */}
-      <div className="flex-1 min-w-0 bg-[#101218] border border-white/15 rounded-lg p-3 md:p-2.5 xl:p-3 flex flex-col justify-between overflow-y-auto">
+      <div className="flex-1 min-w-0 bg-[#101218] border border-white/15 rounded-lg p-3 md:p-2 xl:p-2 2xl:p-3 flex flex-col justify-between overflow-y-auto">
         {/* Top Sampler Header */}
-        <div className="flex flex-col gap-2 md:gap-1.5 xl:gap-2 mb-2.5 md:mb-2 xl:mb-2.5 shrink-0">
+        <div className="flex flex-col gap-2 md:gap-1.5 xl:gap-1.5 2xl:gap-2 mb-2.5 md:mb-1.5 xl:mb-1.5 2xl:mb-2.5 shrink-0">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-1.5">
               <Music2 className="w-4 h-4 text-[#EC287B]" />

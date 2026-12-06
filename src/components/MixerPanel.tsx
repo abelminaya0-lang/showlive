@@ -70,7 +70,7 @@ const HardwareKnob: React.FC<HardwareKnobProps> = ({
       : 'bg-white';
 
   return (
-    <div className="flex flex-col items-center gap-0.5 xl:gap-1 select-none">
+    <div className="flex flex-col items-center gap-[2px] 2xl:gap-1 select-none shrink-0">
       <div
         role="slider"
         aria-label={label}
@@ -118,18 +118,18 @@ const HardwareKnob: React.FC<HardwareKnobProps> = ({
           window.addEventListener('pointercancel', onUp);
         }}
         title={`${label}: ${value > 0 ? '+' : ''}${value}${unit} (Arrastra arriba/abajo, doble clic = centro)`}
-        className={`relative w-8 h-8 md:w-[21px] md:h-[21px] lg:w-[22px] lg:h-[22px] xl:w-8 xl:h-8 rounded-full bg-[#090A0E] p-[2px] flex items-center justify-center cursor-ns-resize group touch-none ${ringStyles}`}
+        className={`relative w-8 h-8 md:w-[22px] md:h-[22px] lg:w-[24px] lg:h-[24px] xl:w-[26px] xl:h-[26px] 2xl:w-8 2xl:h-8 rounded-full bg-[#090A0E] p-[2px] flex items-center justify-center cursor-ns-resize group touch-none ${ringStyles}`}
       >
         <div className="w-full h-full rounded-full bg-gradient-to-b from-[#2A2E39] via-[#1B1E26] to-[#12141A] border border-white/10 group-hover:border-white/30 transition-colors flex items-center justify-center">
           <div
-            className="w-full h-full flex items-start justify-center pt-[2px] xl:pt-[3px] pointer-events-none"
+            className="w-full h-full flex items-start justify-center pt-[2px] 2xl:pt-[3px] pointer-events-none"
             style={{ transform: `rotate(${angleDeg}deg)` }}
           >
-            <span className={`w-[2px] xl:w-[2.5px] h-1.5 lg:h-1.5 xl:h-3 rounded-full ${pointerBg} shadow-[0_0_4px_rgba(255,255,255,0.7)]`} />
+            <span className={`w-[2px] 2xl:w-[2.5px] h-1.5 xl:h-2 2xl:h-3 rounded-full ${pointerBg} shadow-[0_0_4px_rgba(255,255,255,0.7)]`} />
           </div>
         </div>
       </div>
-      <span className="text-[7px] lg:text-[7px] xl:text-[10px] font-bold text-slate-300 uppercase leading-none tracking-wider">
+      <span className="text-[7px] lg:text-[7.5px] xl:text-[8.5px] 2xl:text-[10px] font-bold text-slate-300 uppercase leading-none tracking-wider">
         {label}
       </span>
     </div>
@@ -156,7 +156,7 @@ const TwinRailFader: React.FC<TwinRailFaderProps> = ({
       className={`relative flex items-center justify-center cursor-ns-resize select-none touch-none ${
         compactMobile
           ? 'w-12 flex-1 min-h-[84px] py-2'
-          : 'w-9 lg:w-10 xl:w-12 h-full min-h-[54px] lg:min-h-[60px] xl:min-h-[104px] max-h-[136px] xl:max-h-[144px] py-0.5 xl:py-2'
+          : 'w-9 lg:w-10 xl:w-11 2xl:w-12 h-full min-h-[54px] lg:min-h-[60px] xl:min-h-[78px] 2xl:min-h-[104px] max-h-[136px] 2xl:max-h-[144px] py-0.5 xl:py-1 2xl:py-2'
       }`}
       onDoubleClick={() => onChange(1.0)}
       title={`${label}: ${Math.round((volume / 1.2) * 100)}% (Doble clic = 100%)`}
@@ -315,7 +315,7 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
         aria-valuemin={-1}
         aria-valuemax={1}
         aria-valuenow={mixer.crossfader}
-        className="relative flex-1 h-9 md:h-6 lg:h-6 xl:h-10 flex items-center cursor-ew-resize touch-none"
+        className="relative flex-1 h-8 md:h-6 lg:h-6 xl:h-7 2xl:h-9 flex items-center cursor-ew-resize touch-none"
         onDoubleClick={() => onChangeCrossfader(0)}
         title="Crossfader (Doble clic para centrar)"
         onPointerDown={(e) => {
@@ -359,12 +359,12 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
 
         {/* Vertical metallic matte crossfader cap */}
         <div
-          className="absolute top-1/2 -translate-y-1/2 w-5 h-7 lg:h-8 xl:h-9 rounded-[4px] bg-gradient-to-r from-[#2E3340] via-[#1C2029] to-[#11131A] border border-white/25 shadow-[0_3px_8px_rgba(0,0,0,0.9)] pointer-events-none flex items-center justify-center"
+          className="absolute top-1/2 -translate-y-1/2 w-5 h-7 lg:h-7 xl:h-7 2xl:h-9 rounded-[4px] bg-gradient-to-r from-[#2E3340] via-[#1C2029] to-[#11131A] border border-white/25 shadow-[0_3px_8px_rgba(0,0,0,0.9)] pointer-events-none flex items-center justify-center"
           style={{
             left: `calc(${xfPct}% - ${xfPct * 0.2}px)`,
           }}
         >
-          <div className="h-5 xl:h-6 w-[2px] bg-[#FACC15] rounded-full shadow-[0_0_6px_rgba(250,204,21,0.7)]" />
+          <div className="h-4 2xl:h-6 w-[2px] bg-[#FACC15] rounded-full shadow-[0_0_6px_rgba(250,204,21,0.7)]" />
         </div>
       </div>
 
@@ -380,7 +380,7 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
 
   return (
     <div
-      className={`relative w-full flex-1 md:flex-none md:w-[206px] lg:w-[234px] xl:w-[248px] shrink-0 bg-[#11131A] border rounded-lg px-2 xl:px-2.5 py-1 xl:py-2 flex flex-col justify-between select-none min-h-0 overflow-hidden shadow-[0_0_24px_rgba(0,0,0,0.6)] ${
+      className={`relative w-full flex-1 md:flex-none md:w-[206px] lg:w-[234px] xl:w-[248px] shrink-0 bg-[#11131A] border rounded-lg px-2 xl:px-2.5 py-1 xl:py-1.5 2xl:py-2 flex flex-col justify-between gap-0.5 select-none min-h-0 overflow-hidden shadow-[0_0_24px_rgba(0,0,0,0.6)] ${
         deckAEnding || deckBEnding
           ? 'border-red-500/85 studio-ending-blink'
           : 'border-[#FACC15]/45'
@@ -390,7 +390,7 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
       <div className="studio-tricolor-bar absolute top-0 inset-x-0 h-[3px] pointer-events-none" />
 
       {/* DESKTOP & TABLET TOP UTILITY ROW (md+) */}
-      <div className="hidden md:flex flex-col gap-0.5 xl:gap-1 w-full mb-0.5 xl:mb-1 pt-0.5 shrink-0">
+      <div className="hidden md:flex flex-col gap-1 w-full pt-0.5 shrink-0">
         <div className="flex items-center gap-1 xl:gap-1.5 w-full">
           <button
             type="button"
@@ -440,7 +440,7 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
           <button
             type="button"
             onClick={onManualCrossfadeNow}
-            className="flex-1 min-w-0 h-[18px] xl:h-[24px] px-1.5 rounded border border-[#EC287B]/75 bg-[#EC287B]/15 hover:bg-[#EC287B] text-[#F472B6] hover:text-white text-[9px] xl:text-[10px] font-extrabold tracking-wide flex items-center justify-center gap-1 cursor-pointer transition-all shadow-[0_0_10px_rgba(236,40,123,0.18)] whitespace-nowrap"
+            className="flex-1 min-w-0 h-[18px] xl:h-[22px] 2xl:h-[24px] px-1.5 rounded border border-[#EC287B]/75 bg-[#EC287B]/15 hover:bg-[#EC287B] text-[#F472B6] hover:text-white text-[9px] xl:text-[10px] font-extrabold tracking-wide flex items-center justify-center gap-1 cursor-pointer transition-all shadow-[0_0_10px_rgba(236,40,123,0.18)] whitespace-nowrap"
             title="Mezclar Ahora manualmente o acelerar la transición en curso cuadrando el golpe y BPM"
           >
             <ArrowLeftRight className="w-3 h-3 shrink-0" />
@@ -449,7 +449,7 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
 
           {mixer.autoMixEnabled && (
             <div
-              className={`h-[18px] xl:h-[24px] px-1.5 rounded border font-mono-tabular text-[9px] xl:text-[10px] font-extrabold flex items-center justify-center whitespace-nowrap shrink-0 ${
+              className={`h-[18px] xl:h-[22px] 2xl:h-[24px] px-1.5 rounded border font-mono-tabular text-[9px] xl:text-[10px] font-extrabold flex items-center justify-center whitespace-nowrap shrink-0 ${
                 autoDjStatus?.phase === 'cueing' ||
                 autoDjStatus?.phase === 'blending' ||
                 autoDjStatus?.phase === 'bass-swap' ||
@@ -476,8 +476,8 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
       </div>
 
       {/* DESKTOP & TABLET 4-COLUMN HARDWARE MIXER (md+) */}
-      <div className="hidden md:flex flex-1 min-h-0 overflow-hidden items-center justify-between gap-0.5 xl:gap-1 px-1 py-0.5 xl:py-1 rounded-md bg-[#0A0B0F]/90 border border-white/10">
-        <div className="flex flex-col items-center justify-between h-full py-0.5 xl:py-1">
+      <div className="hidden md:flex flex-1 min-h-0 items-center justify-between gap-0.5 xl:gap-1 px-1.5 py-1 rounded-md bg-[#0A0B0F]/90 border border-white/10">
+        <div className="flex flex-col items-center justify-around h-full py-0.5">
           <HardwareKnob
             label="mid"
             value={mixer.A.mid}
@@ -589,7 +589,7 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-col items-center justify-between h-full py-0.5 xl:py-1">
+        <div className="flex flex-col items-center justify-around h-full py-0.5">
           <HardwareKnob
             label="mid"
             value={mixer.B.mid}

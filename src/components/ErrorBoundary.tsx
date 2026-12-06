@@ -52,14 +52,37 @@ export class ErrorBoundary extends React.Component<
             <p className="text-xs text-slate-300 leading-relaxed mb-5 break-words">
               {friendly}
             </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#F4256A] hover:bg-[#FF3478] text-white text-xs font-bold cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Recargar ShowLive</span>
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#F4256A] hover:bg-[#FF3478] text-white text-xs font-bold cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Recargar ShowLive</span>
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    if ('serviceWorker' in navigator) {
+                      const regs = await navigator.serviceWorker.getRegistrations();
+                      await Promise.all(regs.map((r) => r.unregister()));
+                    }
+                    if ('caches' in window) {
+                      const keys = await caches.keys();
+                      await Promise.all(keys.map((k) => caches.delete(k)));
+                    }
+                  } catch {
+                    // Ignore
+                  }
+                  window.location.reload();
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#181C26] hover:bg-[#232938] border border-white/15 text-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                <span>Limpiar caché</span>
+              </button>
+            </div>
           </div>
         </div>
       );

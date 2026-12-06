@@ -72,6 +72,13 @@ import { BeatSyncEngine } from './audio/beatSyncEngine';
 import { QueueManager } from './audio/queueManager';
 import { TransitionPlanner } from './audio/transitionPlanner';
 
+import { DeckPanel } from './components/DeckPanel';
+import { DualWaveformStrip } from './components/DualWaveformStrip';
+import { LibraryPanel } from './components/LibraryPanel';
+import { MixerPanel } from './components/MixerPanel';
+import { SamplerPanel } from './components/SamplerPanel';
+import { TopBar } from './components/TopBar';
+
 function lazyWithRetry<T extends React.ComponentType<any>>(
   loader: () => Promise<{ default: T }>
 ) {
@@ -85,24 +92,10 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
   });
 }
 
-const loadDeckPanel = () => import('./components/DeckPanel');
-const loadDualWaveformStrip = () => import('./components/DualWaveformStrip');
-const loadMixerPanel = () => import('./components/MixerPanel');
-const loadLibraryPanel = () => import('./components/LibraryPanel');
-const loadSamplerPanel = () => import('./components/SamplerPanel');
-const loadTopBar = () => import('./components/TopBar');
 const loadModals = () => import('./components/Modals');
 const loadAdminDashboard = () => import('./components/AdminDashboardView');
 const loadLoginView = () => import('./components/LoginView');
 
-const DeckPanel = lazyWithRetry(() => loadDeckPanel().then((m) => ({ default: m.DeckPanel })));
-const DualWaveformStrip = lazyWithRetry(() =>
-  loadDualWaveformStrip().then((m) => ({ default: m.DualWaveformStrip }))
-);
-const MixerPanel = lazyWithRetry(() => loadMixerPanel().then((m) => ({ default: m.MixerPanel })));
-const LibraryPanel = lazyWithRetry(() => loadLibraryPanel().then((m) => ({ default: m.LibraryPanel })));
-const SamplerPanel = lazyWithRetry(() => loadSamplerPanel().then((m) => ({ default: m.SamplerPanel })));
-const TopBar = lazyWithRetry(() => loadTopBar().then((m) => ({ default: m.TopBar })));
 const AiLyricsModal = lazyWithRetry(() => loadModals().then((m) => ({ default: m.AiLyricsModal })));
 const AiModelModal = lazyWithRetry(() => loadModals().then((m) => ({ default: m.AiModelModal })));
 const PadEditorModal = lazyWithRetry(() => loadModals().then((m) => ({ default: m.PadEditorModal })));
@@ -872,11 +865,7 @@ export default function App() {
     if (inStudio) return;
     const warm = () => {
       loadLoginView();
-      loadTopBar();
-      loadDeckPanel();
-      loadMixerPanel();
-      loadLibraryPanel();
-      loadSamplerPanel();
+      loadModals();
     };
     const win = window as any;
     if (typeof win.requestIdleCallback === 'function') {
@@ -5116,8 +5105,8 @@ export default function App() {
             workspaceMode === 'pads'
               ? 'fixed -left-[10000px] top-0 w-[800px] h-[360px] opacity-0 pointer-events-none'
               : mobileTab === 'decks' || mobileTab === 'mixer'
-              ? 'flex flex-col flex-1 min-h-0 gap-2 md:flex-none md:flex-row md:items-stretch md:gap-2 xl:gap-2.5 md:h-[43%] lg:h-[45%] xl:h-[47%] md:min-h-[256px] lg:min-h-[270px] xl:min-h-0 shrink-0'
-              : 'fixed -left-[10000px] top-0 w-[720px] h-[320px] opacity-0 pointer-events-none md:static md:left-auto md:top-auto md:w-auto md:opacity-100 md:pointer-events-auto md:flex md:flex-none md:flex-row md:items-stretch md:gap-2 xl:gap-2.5 md:h-[43%] lg:h-[45%] xl:h-[47%] md:min-h-[256px] lg:min-h-[270px] xl:min-h-0 shrink-0'
+              ? 'flex flex-col flex-1 min-h-0 gap-2 md:flex-none md:flex-row md:items-stretch md:gap-2 xl:gap-2.5 md:h-[45%] lg:h-[46%] xl:h-[46%] md:min-h-[272px] lg:min-h-[286px] xl:min-h-[304px] 2xl:min-h-[364px] shrink-0'
+              : 'fixed -left-[10000px] top-0 w-[720px] h-[320px] opacity-0 pointer-events-none md:static md:left-auto md:top-auto md:w-auto md:opacity-100 md:pointer-events-auto md:flex md:flex-none md:flex-row md:items-stretch md:gap-2 xl:gap-2.5 md:h-[45%] lg:h-[46%] xl:h-[46%] md:min-h-[272px] lg:min-h-[286px] xl:min-h-[304px] 2xl:min-h-[364px] shrink-0'
           }
         >
           <div
